@@ -6,19 +6,25 @@ import {
   Download,
   Film,
   Layers,
+  Music,
   Play,
+  Scissors,
   Upload,
   X,
 } from 'lucide-react';
 import { assetUrl, formatBytes, formatTime } from '../api';
 import { copyImageBlobToClipboard, extractVideosFromPasteEvent } from '../clipboard';
 import type { MediaItem } from '../types';
+import { type EditorClip } from '../videoEditor';
 import {
   type ExtractedFrame,
   exportFramesZip,
   extractFirstAndLastFrames,
 } from '../videoFrames';
+import { VideoEditorPanel } from './VideoEditorPanel';
 import { VideoFrameExtractor } from './VideoFrameExtractor';
+
+type StudioTool = 'frames' | 'split_audio' | 'merge';
 
 interface Props {
   media: MediaItem[];
@@ -33,6 +39,9 @@ interface ActiveVideoSource {
   filename: string;
   sizeBytes?: number;
   isLocalBlob: boolean;
+  durationSec?: number;
+  width?: number;
+  height?: number;
 }
 
 interface BatchVideoItem {
@@ -49,6 +58,7 @@ interface BatchVideoItem {
 export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, onToast }: Props) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [studioTool, setStudioTool] = useState<StudioTool>('frames');
   const [dragging, setDragging] = useState(false);
   const [activeVideo, setActiveVideo] = useState<ActiveVideoSource | null>(null);
   const [batchItems, setBatchItems] = useState<BatchVideoItem[]>([]);
@@ -242,15 +252,28 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
 
   const doneBatchCount = batchItems.filter((b) => b.status === 'done').length;
 
+  const activeEditorClip: EditorClip | null = activeVideo
+    ? {
+        id: activeVideo.id,
+        url: activeVideo.url,
+        filename: activeVideo.filename,
+        durationSec: activeVideo.durationSec || 1,
+        width: activeVideo.width || 1280,
+        height: activeVideo.height || 720,
+        sizeBytes: activeVideo.sizeBytes,
+        isLocalBlob: activeVideo.isLocalBlob,
+      }
+    : null;
+
   return (
     <section>
       <header className="page-header">
         <div>
-          <h1 className="page-title">Extractor de frames de vídeo</h1>
+          <h1 className="page-title">Estudio de Vídeo y Frames</h1>
           <p className="page-subtitle">
-            Suelta uno o varios vídeos a la vez (o pégalos con <kbd>Ctrl+V</kbd> / <kbd>⌘V</kbd>)
-            para sacar al instante el <strong>1.º y último frame</strong>, buscar el más nítido,
-            comparar antes/después o quitar el fondo en PNG.
+            Extrae el <strong>1.º y último frame</strong>, divide un vídeo en dos, saca el sonido
+            en WAV, cambia o mezcla pistas de audio, o une varios vídeos con Drag & Drop y
+            transiciones.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -261,11 +284,35 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
           )}
           {activeVideo && (
             <button className="btn btn-ghost" onClick={clearActive}>
-              <X size={15} /> Cerrar editor
+              <X size={15} /> Cerrar vídeo
             </button>
           )}
         </div>
       </header>
+
+      <div className="subtabs" style={{ marginBottom: 18 }}>
+        <button
+          id="subtab-studio-frames"
+          className={`subtab ${studioTool === 'frames' ? 'active' : ''}`}
+          onClick={() => setStudioTool('frames')}
+        >
+          <Clapperboard size={15} /> Frames (1.º y último)
+        </button>
+        <button
+          id="subtab-studio-split-audio"
+          className={`subtab ${studioTool === 'split_audio' ? 'active' : ''}`}
+          onClick={() => setStudioTool('split_audio')}
+        >
+          <Scissors size={15} /> <Music size={14} /> Dividir en 2 y Audio
+        </button>
+        <button
+          id="subtab-studio-merge"
+          className={`subtab ${studioTool === 'merge' ? 'active' : ''}`}
+          onClick={() => setStudioTool('merge')}
+        >
+          <Layers size={15} /> Unir vídeos (Drag & Drop)
+        </button>
+      </div>
 
       <input
         ref={inputRef}
@@ -281,102 +328,141 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
         }}
       />
 
-      {!activeVideo && batchItems.length === 0 && (
+      {studioTool === 'merge' ? (
         <div className="panel" style={{ marginBottom: 20 }}>
-          <div
-            className={`dropzone ${dragging ? 'dragging' : ''}`}
-            onClick={() => inputRef.current?.click()}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                void handleFilesSelected(e.dataTransfer.files);
-              }
-            }}
-          >
-            <div className="empty-studio-icon" style={{ marginBottom: 10 }}>
-              <Clapperboard size={24} />
-            </div>
-            <div className="dropzone-title">Elige, arrastra o pega uno o varios vídeos</div>
-            <p style={{ margin: 0, color: 'var(--ink-secondary)', fontSize: '0.88rem' }}>
-              MP4, MOV, WebM, MKV · Suelta varios vídeos para sacar el 1.º y último frame en lote y
-              descargarlos en ZIP
-            </p>
-          </div>
-        </div>
-      )}
-
-      {activeVideo && (
-        <div
-          className="panel"
-          style={{ marginBottom: 20, display: 'flex', flexDirection: 'column', gap: 18 }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: 10,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-              <Film size={18} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-              <div style={{ minWidth: 0 }}>
-                <div
-                  style={{
-                    fontWeight: 700,
-                    fontSize: '0.98rem',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {activeVideo.filename}
-                </div>
-                {activeVideo.sizeBytes ? (
-                  <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
-                    {formatBytes(activeVideo.sizeBytes)}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </div>
-
-          <div
-            style={{
-              background: 'var(--bg-darkroom)',
-              borderRadius: 'var(--radius-md)',
-              overflow: 'hidden',
-              display: 'grid',
-              placeItems: 'center',
-            }}
-          >
-            <video
-              key={activeVideo.id}
-              ref={videoRef}
-              src={activeVideo.url}
-              crossOrigin="anonymous"
-              controls
-              playsInline
-              style={{ width: '100%', maxHeight: 420 }}
-            />
-          </div>
-
-          <VideoFrameExtractor
-            videoUrl={activeVideo.url}
-            filename={activeVideo.filename}
+          <VideoEditorPanel
+            mode="merge"
+            activeClip={activeEditorClip}
             videoElementRef={videoRef}
-            onSearchFrame={onSearchFrame}
-            onAddFrameToPeople={onAddFrameToPeople}
+            libraryVideos={libraryVideos}
             onToast={onToast}
           />
         </div>
+      ) : (
+        <>
+          {!activeVideo && batchItems.length === 0 && (
+            <div className="panel" style={{ marginBottom: 20 }}>
+              <div
+                className={`dropzone ${dragging ? 'dragging' : ''}`}
+                onClick={() => inputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    void handleFilesSelected(e.dataTransfer.files);
+                  }
+                }}
+              >
+                <div className="empty-studio-icon" style={{ marginBottom: 10 }}>
+                  <Clapperboard size={24} />
+                </div>
+                <div className="dropzone-title">Elige, arrastra o pega uno o varios vídeos</div>
+                <p style={{ margin: 0, color: 'var(--ink-secondary)', fontSize: '0.88rem' }}>
+                  MP4, MOV, WebM, MKV · Saca frames, divide en 2, extrae o cambia el audio o únelos
+                  con transiciones
+                </p>
+              </div>
+            </div>
+          )}
+
+          {activeVideo && (
+            <div
+              className="panel"
+              style={{ marginBottom: 20, display: 'flex', flexDirection: 'column', gap: 18 }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <Film size={18} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        fontSize: '0.98rem',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {activeVideo.filename}
+                    </div>
+                    {activeVideo.sizeBytes ? (
+                      <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+                        {formatBytes(activeVideo.sizeBytes)}
+                        {activeVideo.durationSec
+                          ? ` · ${formatTime(activeVideo.durationSec)}`
+                          : ''}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  background: 'var(--bg-darkroom)',
+                  borderRadius: 'var(--radius-md)',
+                  overflow: 'hidden',
+                  display: 'grid',
+                  placeItems: 'center',
+                }}
+              >
+                <video
+                  key={activeVideo.id}
+                  ref={videoRef}
+                  src={activeVideo.url}
+                  crossOrigin="anonymous"
+                  controls
+                  playsInline
+                  onLoadedMetadata={(e) => {
+                    const el = e.currentTarget;
+                    const dur =
+                      Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 1;
+                    const vw = el.videoWidth || 1280;
+                    const vh = el.videoHeight || 720;
+                    setActiveVideo((prev) =>
+                      prev && prev.id === activeVideo.id
+                        ? { ...prev, durationSec: dur, width: vw, height: vh }
+                        : prev
+                    );
+                  }}
+                  style={{ width: '100%', maxHeight: 420 }}
+                />
+              </div>
+
+              {studioTool === 'frames' ? (
+                <VideoFrameExtractor
+                  videoUrl={activeVideo.url}
+                  filename={activeVideo.filename}
+                  videoElementRef={videoRef}
+                  onSearchFrame={onSearchFrame}
+                  onAddFrameToPeople={onAddFrameToPeople}
+                  onToast={onToast}
+                />
+              ) : (
+                <VideoEditorPanel
+                  mode="split_audio"
+                  activeClip={activeEditorClip}
+                  videoElementRef={videoRef}
+                  libraryVideos={libraryVideos}
+                  onToast={onToast}
+                />
+              )}
+            </div>
+          )}
+        </>
       )}
 
       {/* Multi-Video Batch Extraction Results */}

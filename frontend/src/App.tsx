@@ -4,7 +4,9 @@ import {
   Clapperboard,
   Film,
   Lock,
+  Music,
   Play,
+  Scissors,
   Search,
   Settings,
   Upload,
@@ -27,6 +29,7 @@ import { PersonDetail } from './components/PersonDetail';
 import { SearchByPhoto } from './components/SearchByPhoto';
 import { SettingsModal } from './components/SettingsModal';
 import { UploadStudio } from './components/UploadStudio';
+import { VideoEditorPanel } from './components/VideoEditorPanel';
 import { VideoFrameExtractor } from './components/VideoFrameExtractor';
 import { VideoFramesStudio } from './components/VideoFramesStudio';
 import type { AppSettings, JobInfo, MediaItem, PersonSummary, SystemStats } from './types';
@@ -58,6 +61,12 @@ export function App() {
   // Global Media / Video Player Modal (with timestamp seeking!)
   const [viewerMedia, setViewerMedia] = useState<MediaItem | null>(null);
   const [viewerSeekSec, setViewerSeekSec] = useState<number>(0);
+  const [viewerTool, setViewerTool] = useState<'frames' | 'split_audio'>('frames');
+  const [viewerVideoMeta, setViewerVideoMeta] = useState<{
+    durationSec: number;
+    width: number;
+    height: number;
+  }>({ durationSec: 1, width: 1280, height: 720 });
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [pendingSearchFile, setPendingSearchFile] = useState<File | null>(null);
 
@@ -551,6 +560,17 @@ export function App() {
                     crossOrigin="anonymous"
                     controls
                     playsInline
+                    onLoadedMetadata={(e) => {
+                      const el = e.currentTarget;
+                      setViewerVideoMeta({
+                        durationSec:
+                          Number.isFinite(el.duration) && el.duration > 0
+                            ? el.duration
+                            : viewerMedia.duration_sec || 1,
+                        width: el.videoWidth || viewerMedia.width || 1280,
+                        height: el.videoHeight || viewerMedia.height || 720,
+                      });
+                    }}
                     style={{ width: '100%', maxHeight: 420 }}
                   />
                 ) : (
@@ -563,15 +583,55 @@ export function App() {
               </div>
 
               {!viewerMedia.source_deleted && viewerMedia.media_type === 'video' && (
-                <VideoFrameExtractor
-                  videoUrl={assetUrl.mediaStream(viewerMedia.id)}
-                  filename={viewerMedia.original_filename}
-                  videoElementRef={videoRef}
-                  compact
-                  onSearchFrame={handleSearchFrame}
-                  onAddFrameToPeople={handleAddFrameToPeople}
-                  onToast={showToast}
-                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div className="subtabs" style={{ marginBottom: 0 }}>
+                    <button
+                      type="button"
+                      className={`subtab ${viewerTool === 'frames' ? 'active' : ''}`}
+                      onClick={() => setViewerTool('frames')}
+                    >
+                      <Clapperboard size={14} /> Frames (1.º y último)
+                    </button>
+                    <button
+                      type="button"
+                      className={`subtab ${viewerTool === 'split_audio' ? 'active' : ''}`}
+                      onClick={() => setViewerTool('split_audio')}
+                    >
+                      <Scissors size={14} /> <Music size={13} /> Dividir en 2 y Audio
+                    </button>
+                  </div>
+
+                  {viewerTool === 'frames' ? (
+                    <VideoFrameExtractor
+                      videoUrl={assetUrl.mediaStream(viewerMedia.id)}
+                      filename={viewerMedia.original_filename}
+                      videoElementRef={videoRef}
+                      compact
+                      onSearchFrame={handleSearchFrame}
+                      onAddFrameToPeople={handleAddFrameToPeople}
+                      onToast={showToast}
+                    />
+                  ) : (
+                    <VideoEditorPanel
+                      mode="split_audio"
+                      activeClip={{
+                        id: viewerMedia.id,
+                        url: assetUrl.mediaStream(viewerMedia.id),
+                        filename: viewerMedia.original_filename,
+                        durationSec: viewerMedia.duration_sec || viewerVideoMeta.durationSec,
+                        width: viewerMedia.width || viewerVideoMeta.width,
+                        height: viewerMedia.height || viewerVideoMeta.height,
+                        sizeBytes: viewerMedia.file_size,
+                        isLocalBlob: false,
+                      }}
+                      videoElementRef={videoRef}
+                      libraryVideos={media.filter(
+                        (m) => m.media_type === 'video' && !m.source_deleted
+                      )}
+                      onToast={showToast}
+                    />
+                  )}
+                </div>
               )}
 
               {viewerMedia.detections && viewerMedia.detections.length > 0 && (
