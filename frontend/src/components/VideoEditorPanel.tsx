@@ -29,12 +29,16 @@ import {
   probeVideoMeta,
   renderEditedVideo,
 } from '../videoEditor';
-import { downloadBlob } from '../videoFrames';
+import {
+  type FilmstripThumb,
+  downloadBlob,
+  extractVideoFilmstrip,
+} from '../videoFrames';
 
-export type VideoEditorMode = 'split_audio' | 'merge';
+export type VideoEditorMode = 'edit' | 'split_audio' | 'merge';
 
 interface Props {
-  mode: VideoEditorMode;
+  mode?: VideoEditorMode;
   activeClip: EditorClip | null;
   videoElementRef?: React.RefObject<HTMLVideoElement | null>;
   libraryVideos: MediaItem[];
@@ -46,13 +50,14 @@ function uid(): string {
 }
 
 export function VideoEditorPanel({
-  mode,
+  mode = 'edit',
   activeClip,
   videoElementRef,
   libraryVideos,
   onToast,
 }: Props) {
-  // ---------- Split State ----------
+  // ---------- Filmstrip & Split State ----------
+  const [filmstrip, setFilmstrip] = useState<FilmstripThumb[]>([]);
   const [splitSec, setSplitSec] = useState<number>(1);
   const [renderedSplits, setRenderedSplits] = useState<{
     part1?: { url: string; blob: Blob; filename: string };
@@ -109,9 +114,12 @@ export function VideoEditorPanel({
     };
   }, []);
 
-  // Reset split midpoint & extracted audio whenever activeClip changes
+  // Reset split midpoint, filmstrip & extracted audio whenever activeClip changes
   useEffect(() => {
-    if (!activeClip) return;
+    if (!activeClip) {
+      setFilmstrip([]);
+      return;
+    }
     setSplitSec(Math.max(0.2, Math.round((activeClip.durationSec / 2) * 10) / 10));
     setRenderedSplits({});
     setExtractedAudio((prev) => {
@@ -121,7 +129,25 @@ export function VideoEditorPanel({
     setMutedRanges([]);
     // Seed merge list with activeClip if merge list is empty
     setMergeClips((prev) => (prev.length === 0 ? [activeClip] : prev));
-  }, [activeClip?.id]);
+
+    let cancelled = false;
+    setFilmstrip([]);
+    void extractVideoFilmstrip(activeClip.url, 10)
+      .then((thumbs) => {
+        if (cancelled) {
+          thumbs.forEach((t) => URL.revokeObjectURL(t.url));
+          return;
+        }
+        thumbs.forEach((t) => trackUrl(t.url));
+        setFilmstrip(thumbs);
+      })
+      .catch(() => {
+        // optional filmstrip
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeClip?.id, activeClip?.url]);
 
   const currentAudioMixConfig: AudioMixConfig = {
     originalVolume,
@@ -880,425 +906,457 @@ export function VideoEditorPanel({
     </>
   );
 
-  // ==================== MODE 1: SPLIT INTO 2 + EXTRACT AUDIO + AUDIO EDITOR ====================
-  if (mode === 'split_audio') {
-    if (!activeClip) {
-      return (
-        <div className="editor-subcard" style={{ textAlign: 'center', padding: 28 }}>
-          <p style={{ margin: 0, color: 'var(--ink-secondary)' }}>
-            Carga o elige un vídeo arriba para dividirlo en 2, extraer su sonido o cambiar su
-            audio.
-          </p>
-        </div>
-      );
-    }
+  const showSplitAndAudio = mode === 'edit' || mode === 'split_audio';
+  const showMerge = mode === 'edit' || mode === 'merge';
 
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        {/* 1. Split Video in Two */}
-        <div className="editor-subcard">
-          <div className="editor-subcard-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Scissors size={17} style={{ color: 'var(--accent)' }} />
-              <div>
-                <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
-                  Dividir vídeo en dos vídeos individuales
-                </h3>
-                <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
-                  Elige el segundo exacto de corte y guarda la Parte 1 y la Parte 2 por separado.
-                </div>
-              </div>
-            </div>
-            {videoElementRef && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={handleUseCurrentTimeForSplit}
-              >
-                Usar instante del reproductor
-              </button>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <input
-              type="range"
-              min={0.2}
-              max={Math.max(0.4, activeClip.durationSec - 0.2)}
-              step={0.1}
-              value={splitSec}
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                setSplitSec(val);
-                if (videoElementRef?.current) {
-                  videoElementRef.current.currentTime = val;
-                }
-              }}
-              style={{ flex: 1, minWidth: 180 }}
-            />
-            <span className="badge badge-dark mono">
-              Corte en {formatTime(splitSec)} / {formatTime(activeClip.durationSec)}
-            </span>
-          </div>
-
-          <div className="frame-cards-grid">
-            <div className="split-part-box">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong style={{ fontSize: '0.88rem' }}>Parte 1</strong>
-                <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
-                  00:00.0 → {formatTime(splitSec)}
-                </span>
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-dark btn-sm"
-                  disabled={rendering}
-                  onClick={() => void handleRenderSplitPart(1)}
-                >
-                  <Scissors size={13} /> Generar Parte 1
-                </button>
-                {renderedSplits.part1 && (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() =>
-                      downloadBlob(renderedSplits.part1!.blob, renderedSplits.part1!.filename)
-                    }
-                  >
-                    <Download size={13} /> Guardar Parte 1
-                  </button>
-                )}
-              </div>
-              {renderedSplits.part1 && (
-                <video
-                  src={renderedSplits.part1.url}
-                  controls
-                  playsInline
-                  style={{ width: '100%', maxHeight: 160, borderRadius: 6, background: '#000' }}
-                />
-              )}
-            </div>
-
-            <div className="split-part-box">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong style={{ fontSize: '0.88rem' }}>Parte 2</strong>
-                <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
-                  {formatTime(splitSec)} → {formatTime(activeClip.durationSec)}
-                </span>
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-dark btn-sm"
-                  disabled={rendering}
-                  onClick={() => void handleRenderSplitPart(2)}
-                >
-                  <Scissors size={13} /> Generar Parte 2
-                </button>
-                {renderedSplits.part2 && (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() =>
-                      downloadBlob(renderedSplits.part2!.blob, renderedSplits.part2!.filename)
-                    }
-                  >
-                    <Download size={13} /> Guardar Parte 2
-                  </button>
-                )}
-              </div>
-              {renderedSplits.part2 && (
-                <video
-                  src={renderedSplits.part2.url}
-                  controls
-                  playsInline
-                  style={{ width: '100%', maxHeight: 160, borderRadius: 6, background: '#000' }}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* 2. Extract Sound (WAV) */}
-        <div className="editor-subcard">
-          <div className="editor-subcard-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Volume2 size={17} style={{ color: 'var(--accent)' }} />
-              <div>
-                <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
-                  Extraer sonido del vídeo (WAV sin pérdida)
-                </h3>
-                <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
-                  Saca la pista de audio completa lista para usar en otros vídeos o editores.
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-dark btn-sm"
-              disabled={extractingAudio}
-              onClick={() => void handleExtractAudio()}
-            >
-              <Music size={14} />
-              {extractingAudio ? 'Extrayendo...' : 'Extraer sonido'}
-            </button>
-          </div>
-
-          {extractedAudio && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="waveform-bars" aria-hidden="true">
-                {extractedAudio.peaks.map((pk, idx) => (
-                  <span
-                    key={idx}
-                    className="waveform-bar"
-                    style={{ height: `${Math.round(pk * 100)}%` }}
-                  />
-                ))}
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 10,
-                }}
-              >
-                <audio src={extractedAudio.url} controls style={{ flex: 1, minWidth: 220 }} />
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => downloadBlob(extractedAudio.blob, extractedAudio.filename)}
-                >
-                  <Download size={14} /> Descargar WAV ({formatBytes(extractedAudio.blob.size)})
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 3. Replace / Mix Audio Tracks */}
-        {renderAudioMixerSection(activeClip.durationSec, true)}
-
-        {renderProgressAndOutput()}
-      </div>
-    );
-  }
-
-  // ==================== MODE 2: MERGE VIDEO LIST WITH DRAG & DROP + TRANSITIONS ====================
   const totalMergeDuration = mergeClips.reduce((acc, c, i) => {
     const overlap = i > 0 && transition !== 'none' ? Math.min(transitionSec, c.durationSec * 0.4) : 0;
     return acc + Math.max(0.1, c.durationSec - overlap);
   }, 0);
 
+  // Find which filmstrip thumb is closest to splitSec so we can highlight the active cut frame
+  let closestThumbIdx = -1;
+  if (filmstrip.length > 0) {
+    let bestDiff = Infinity;
+    filmstrip.forEach((t, idx) => {
+      const diff = Math.abs(t.timestampSec - splitSec);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        closestThumbIdx = idx;
+      }
+    });
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div className="editor-subcard">
-        <div className="editor-subcard-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Layers size={17} style={{ color: 'var(--accent)' }} />
-            <div>
-              <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
-                Lista de vídeos a unir (arrastra para reordenar)
-              </h3>
-              <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
-                {mergeClips.length} clip(s) · Duración estimada: {formatTime(totalMergeDuration)}
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => mergeFileRef.current?.click()}
-            >
-              <Upload size={14} /> Añadir vídeos
-            </button>
-            <input
-              ref={mergeFileRef}
-              type="file"
-              accept="video/*"
-              multiple
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                if (e.target.files?.length) void handleAddMergeFiles(e.target.files);
-                e.target.value = '';
-              }}
-            />
-          </div>
-        </div>
-
-        {mergeClips.length === 0 ? (
-          <div
-            className="dropzone"
-            style={{ padding: 26 }}
-            onClick={() => mergeFileRef.current?.click()}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              if (e.dataTransfer.files?.length) void handleAddMergeFiles(e.dataTransfer.files);
-            }}
-          >
-            <div style={{ fontWeight: 700, marginBottom: 4 }}>
-              Añade o arrastra varios vídeos aquí
-            </div>
-            <div style={{ fontSize: '0.82rem', color: 'var(--ink-secondary)' }}>
-              Luego podrás ordenarlos con Drag & Drop y elegir la transición entre cada clip.
-            </div>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {mergeClips.map((clip, idx) => (
-              <div
-                key={clip.id}
-                data-merge-idx={idx}
-                draggable
-                onDragStart={(e) => {
-                  setDragIdx(idx);
-                  e.dataTransfer.effectAllowed = 'move';
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (dragIdx !== null && dragIdx !== idx) setDropIdx(idx);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (dragIdx !== null && dragIdx !== idx) {
-                    reorderMergeClips(dragIdx, idx);
-                  }
-                  setDragIdx(null);
-                  setDropIdx(null);
-                }}
-                onDragEnd={() => {
-                  setDragIdx(null);
-                  setDropIdx(null);
-                }}
-                className={`merge-clip-row ${dragIdx === idx ? 'is-dragging' : ''} ${
-                  dropIdx === idx && dragIdx !== idx ? 'is-drop-target' : ''
-                }`}
-              >
-                <button
-                  type="button"
-                  draggable={false}
-                  className="merge-grip-btn"
-                  aria-label="Arrastrar para reordenar"
-                  onDragStart={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                  }}
-                  onPointerDown={(e) => handleMergeGripDown(e, idx)}
-                  onPointerMove={handleMergeGripMove}
-                  onPointerUp={handleMergeGripUp}
-                  onPointerCancel={handleMergeGripUp}
-                >
-                  <GripVertical size={15} />
-                </button>
-
-                <span className="badge badge-dark mono">#{idx + 1}</span>
-
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontWeight: 600,
-                      fontSize: '0.86rem',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {clip.filename}
-                  </div>
-                  <div style={{ fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
-                    {formatTime(clip.durationSec)} · {clip.width}×{clip.height}
+      {showSplitAndAudio && activeClip && (
+        <>
+          {/* 1. Visual Filmstrip + Split Video in Two */}
+          <div className="editor-subcard">
+            <div className="editor-subcard-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Scissors size={17} style={{ color: 'var(--accent)' }} />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
+                    Dividir vídeo en dos vídeos individuales
+                  </h3>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
+                    Toca cualquier miniatura o mueve el deslizador para elegir el punto exacto de
+                    corte.
                   </div>
                 </div>
-
+              </div>
+              {videoElementRef && (
                 <button
                   type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ color: 'var(--danger)' }}
-                  onClick={() => setMergeClips((prev) => prev.filter((x) => x.id !== clip.id))}
-                  title="Quitar de la lista"
+                  className="btn btn-sm"
+                  onClick={handleUseCurrentTimeForSplit}
                 >
-                  <Trash2 size={14} />
+                  Usar instante del reproductor
                 </button>
+              )}
+            </div>
+
+            {filmstrip.length > 0 && (
+              <div className="filmstrip-strip" aria-label="Miniaturas de frames para elegir corte">
+                {filmstrip.map((thumb, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className={`filmstrip-thumb ${idx === closestThumbIdx ? 'is-split-active' : ''}`}
+                    onClick={() => {
+                      const clamped = Math.max(
+                        0.2,
+                        Math.min(activeClip.durationSec - 0.2, Math.round(thumb.timestampSec * 10) / 10)
+                      );
+                      setSplitSec(clamped);
+                      if (videoElementRef?.current) {
+                        videoElementRef.current.pause();
+                        videoElementRef.current.currentTime = clamped;
+                      }
+                    }}
+                    title={`Cortar en ${formatTime(thumb.timestampSec)}`}
+                  >
+                    <img
+                      src={thumb.url}
+                      alt={`Frame ${formatTime(thumb.timestampSec)}`}
+                      loading="lazy"
+                    />
+                    <span className="filmstrip-ts mono">{formatTime(thumb.timestampSec)}</span>
+                  </button>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
+            )}
 
-        {/* Quick add from library videos */}
-        {libraryVideos.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.77rem', color: 'var(--ink-muted)', fontWeight: 600 }}>
-              Añadir de Biblioteca:
-            </span>
-            {libraryVideos.slice(0, 8).map((lv) => (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <input
+                type="range"
+                min={0.2}
+                max={Math.max(0.4, activeClip.durationSec - 0.2)}
+                step={0.1}
+                value={splitSec}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setSplitSec(val);
+                  if (videoElementRef?.current) {
+                    videoElementRef.current.currentTime = val;
+                  }
+                }}
+                style={{ flex: 1, minWidth: 180 }}
+              />
+              <span className="badge badge-dark mono">
+                Corte en {formatTime(splitSec)} / {formatTime(activeClip.durationSec)}
+              </span>
+            </div>
+
+            <div className="frame-cards-grid">
+              <div className="split-part-box">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ fontSize: '0.88rem' }}>Parte 1</strong>
+                  <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+                    00:00.0 → {formatTime(splitSec)}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-dark btn-sm"
+                    disabled={rendering}
+                    onClick={() => void handleRenderSplitPart(1)}
+                  >
+                    <Scissors size={13} /> Generar Parte 1
+                  </button>
+                  {renderedSplits.part1 && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() =>
+                        downloadBlob(renderedSplits.part1!.blob, renderedSplits.part1!.filename)
+                      }
+                    >
+                      <Download size={13} /> Guardar Parte 1
+                    </button>
+                  )}
+                </div>
+                {renderedSplits.part1 && (
+                  <video
+                    src={renderedSplits.part1.url}
+                    controls
+                    playsInline
+                    style={{ width: '100%', maxHeight: 160, borderRadius: 6, background: '#000' }}
+                  />
+                )}
+              </div>
+
+              <div className="split-part-box">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ fontSize: '0.88rem' }}>Parte 2</strong>
+                  <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+                    {formatTime(splitSec)} → {formatTime(activeClip.durationSec)}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-dark btn-sm"
+                    disabled={rendering}
+                    onClick={() => void handleRenderSplitPart(2)}
+                  >
+                    <Scissors size={13} /> Generar Parte 2
+                  </button>
+                  {renderedSplits.part2 && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() =>
+                        downloadBlob(renderedSplits.part2!.blob, renderedSplits.part2!.filename)
+                      }
+                    >
+                      <Download size={13} /> Guardar Parte 2
+                    </button>
+                  )}
+                </div>
+                {renderedSplits.part2 && (
+                  <video
+                    src={renderedSplits.part2.url}
+                    controls
+                    playsInline
+                    style={{ width: '100%', maxHeight: 160, borderRadius: 6, background: '#000' }}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Extract Sound (WAV) */}
+          <div className="editor-subcard">
+            <div className="editor-subcard-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Volume2 size={17} style={{ color: 'var(--accent)' }} />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
+                    Extraer sonido del vídeo (WAV sin pérdida)
+                  </h3>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
+                    Saca la pista de audio completa lista para usar en otros vídeos o editores.
+                  </div>
+                </div>
+              </div>
               <button
-                key={lv.id}
                 type="button"
-                className="ts-chip"
-                onClick={() => void handleAddLibraryVideoToMerge(lv)}
+                className="btn btn-dark btn-sm"
+                disabled={extractingAudio}
+                onClick={() => void handleExtractAudio()}
               >
-                <Play size={10} /> {lv.original_filename}
+                <Music size={14} />
+                {extractingAudio ? 'Extrayendo...' : 'Extraer sonido'}
               </button>
-            ))}
-          </div>
-        )}
+            </div>
 
-        {/* Transition & Export Bar */}
-        <div className="audio-row" style={{ marginTop: 4 }}>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', flex: 1 }}>
-            <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
-              Transición:
-              <select
-                className="select"
-                style={{ width: 'auto', marginLeft: 6, padding: '5px 8px', fontSize: '0.82rem' }}
-                value={transition}
-                onChange={(e) => setTransition(e.target.value as TransitionType)}
-              >
-                <option value="none">Corte directo (sin transición)</option>
-                <option value="crossfade">Fundido cruzado (Crossfade)</option>
-                <option value="dip_black">Fundido a negro</option>
-                <option value="slide_left">Deslizamiento lateral</option>
-              </select>
-            </label>
-
-            {transition !== 'none' && (
-              <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
-                Duración:
-                <select
-                  className="select"
-                  style={{ width: 'auto', marginLeft: 6, padding: '5px 8px', fontSize: '0.82rem' }}
-                  value={transitionSec}
-                  onChange={(e) => setTransitionSec(Number(e.target.value))}
+            {extractedAudio && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="waveform-bars" aria-hidden="true">
+                  {extractedAudio.peaks.map((pk, idx) => (
+                    <span
+                      key={idx}
+                      className="waveform-bar"
+                      style={{ height: `${Math.round(pk * 100)}%` }}
+                    />
+                  ))}
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                  }}
                 >
-                  <option value={0.3}>0.3s (rápida)</option>
-                  <option value={0.6}>0.6s (suave)</option>
-                  <option value={1.0}>1.0s (cinematográfica)</option>
-                  <option value={1.5}>1.5s (lenta)</option>
-                </select>
-              </label>
+                  <audio src={extractedAudio.url} controls style={{ flex: 1, minWidth: 220 }} />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => downloadBlob(extractedAudio.blob, extractedAudio.filename)}
+                  >
+                    <Download size={14} /> Descargar WAV ({formatBytes(extractedAudio.blob.size)})
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
-          <button
-            type="button"
-            id="btn-merge-videos-export"
-            className="btn btn-primary"
-            disabled={mergeClips.length < 2 || rendering}
-            onClick={() => void handleMergeExport()}
-          >
-            <Film size={15} />
-            {rendering ? 'Uniendo...' : `Unir y exportar (${mergeClips.length})`}
-          </button>
-        </div>
-      </div>
+          {/* 3. Replace / Mix Audio Tracks */}
+          {renderAudioMixerSection(activeClip.durationSec, true)}
+        </>
+      )}
 
-      {/* Optional Audio Track Mixing / Replacement over the merged video */}
-      {renderAudioMixerSection(Math.max(1, totalMergeDuration), false)}
+      {showMerge && (
+        <div className="editor-subcard">
+          <div className="editor-subcard-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Layers size={17} style={{ color: 'var(--accent)' }} />
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
+                  Unir vídeos con Drag & Drop y transiciones
+                </h3>
+                <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
+                  {mergeClips.length} clip(s) · Duración estimada: {formatTime(totalMergeDuration)}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => mergeFileRef.current?.click()}
+              >
+                <Upload size={14} /> Añadir vídeos
+              </button>
+              <input
+                ref={mergeFileRef}
+                type="file"
+                accept="video/*"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  if (e.target.files?.length) void handleAddMergeFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+          </div>
+
+          {mergeClips.length === 0 ? (
+            <div
+              className="dropzone"
+              style={{ padding: 26 }}
+              onClick={() => mergeFileRef.current?.click()}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (e.dataTransfer.files?.length) void handleAddMergeFiles(e.dataTransfer.files);
+              }}
+            >
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                Añade o arrastra varios vídeos aquí
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--ink-secondary)' }}>
+                Luego podrás ordenarlos con Drag & Drop y elegir la transición entre cada clip.
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {mergeClips.map((clip, idx) => (
+                <div
+                  key={clip.id}
+                  data-merge-idx={idx}
+                  draggable
+                  onDragStart={(e) => {
+                    setDragIdx(idx);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragIdx !== null && dragIdx !== idx) setDropIdx(idx);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragIdx !== null && dragIdx !== idx) {
+                      reorderMergeClips(dragIdx, idx);
+                    }
+                    setDragIdx(null);
+                    setDropIdx(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragIdx(null);
+                    setDropIdx(null);
+                  }}
+                  className={`merge-clip-row ${dragIdx === idx ? 'is-dragging' : ''} ${
+                    dropIdx === idx && dragIdx !== idx ? 'is-drop-target' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    draggable={false}
+                    className="merge-grip-btn"
+                    aria-label="Arrastrar para reordenar"
+                    onDragStart={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onPointerDown={(e) => handleMergeGripDown(e, idx)}
+                    onPointerMove={handleMergeGripMove}
+                    onPointerUp={handleMergeGripUp}
+                    onPointerCancel={handleMergeGripUp}
+                  >
+                    <GripVertical size={15} />
+                  </button>
+
+                  <span className="badge badge-dark mono">#{idx + 1}</span>
+
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontWeight: 600,
+                        fontSize: '0.86rem',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {clip.filename}
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
+                      {formatTime(clip.durationSec)} · {clip.width}×{clip.height}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={() => setMergeClips((prev) => prev.filter((x) => x.id !== clip.id))}
+                    title="Quitar de la lista"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Quick add from library videos */}
+          {libraryVideos.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '0.77rem', color: 'var(--ink-muted)', fontWeight: 600 }}>
+                Añadir vídeo ya subido:
+              </span>
+              {libraryVideos.map((lv) => (
+                <button
+                  key={lv.id}
+                  type="button"
+                  className="ts-chip"
+                  onClick={() => void handleAddLibraryVideoToMerge(lv)}
+                >
+                  <Play size={10} /> {lv.original_filename}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Transition & Export Bar */}
+          <div className="audio-row" style={{ marginTop: 4 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', flex: 1 }}>
+              <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
+                Transición:
+                <select
+                  className="select"
+                  style={{ width: 'auto', marginLeft: 6, padding: '5px 8px', fontSize: '0.82rem' }}
+                  value={transition}
+                  onChange={(e) => setTransition(e.target.value as TransitionType)}
+                >
+                  <option value="none">Corte directo (sin transición)</option>
+                  <option value="crossfade">Fundido cruzado (Crossfade)</option>
+                  <option value="dip_black">Fundido a negro</option>
+                  <option value="slide_left">Deslizamiento lateral</option>
+                </select>
+              </label>
+
+              {transition !== 'none' && (
+                <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
+                  Duración:
+                  <select
+                    className="select"
+                    style={{ width: 'auto', marginLeft: 6, padding: '5px 8px', fontSize: '0.82rem' }}
+                    value={transitionSec}
+                    onChange={(e) => setTransitionSec(Number(e.target.value))}
+                  >
+                    <option value={0.3}>0.3s (rápida)</option>
+                    <option value={0.6}>0.6s (suave)</option>
+                    <option value={1.0}>1.0s (cinematográfica)</option>
+                    <option value={1.5}>1.5s (lenta)</option>
+                  </select>
+                </label>
+              )}
+            </div>
+
+            <button
+              type="button"
+              id="btn-merge-videos-export"
+              className="btn btn-primary"
+              disabled={mergeClips.length < 2 || rendering}
+              onClick={() => void handleMergeExport()}
+            >
+              <Film size={15} />
+              {rendering ? 'Uniendo...' : `Unir y exportar (${mergeClips.length})`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showMerge && !showSplitAndAudio && renderAudioMixerSection(Math.max(1, totalMergeDuration), false)}
 
       {renderProgressAndOutput()}
     </div>

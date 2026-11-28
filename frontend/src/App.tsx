@@ -597,7 +597,7 @@ export function App() {
                       className={`subtab ${viewerTool === 'split_audio' ? 'active' : ''}`}
                       onClick={() => setViewerTool('split_audio')}
                     >
-                      <Scissors size={14} /> <Music size={13} /> Dividir en 2 y Audio
+                      <Scissors size={14} /> <Music size={13} /> Edición de vídeo
                     </button>
                   </div>
 
@@ -613,7 +613,7 @@ export function App() {
                     />
                   ) : (
                     <VideoEditorPanel
-                      mode="split_audio"
+                      mode="edit"
                       activeClip={{
                         id: viewerMedia.id,
                         url: assetUrl.mediaStream(viewerMedia.id),
