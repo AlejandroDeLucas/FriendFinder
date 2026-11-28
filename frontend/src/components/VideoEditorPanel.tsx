@@ -460,7 +460,52 @@ export function VideoEditorPanel({
             </div>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {libraryVideos.length > 0 && (
+            <select
+              aria-label="Usar sonido de un vídeo ya subido"
+              className="select"
+              style={{ width: 'auto', maxWidth: 210, padding: '4px 8px', fontSize: '0.78rem' }}
+              value=""
+              onChange={async (e) => {
+                const chosen = libraryVideos.find((v) => v.id === e.target.value);
+                if (!chosen) return;
+                const url = assetUrl.mediaStream(chosen.id);
+                if (!url) return;
+                try {
+                  const meta = await probeVideoMeta(url);
+                  const startAt = Math.max(
+                    0,
+                    Math.round((videoElementRef?.current?.currentTime || 0) * 10) / 10
+                  );
+                  setAudioTracks((prev) => [
+                    ...prev,
+                    {
+                      id: uid(),
+                      name: `Audio de ${chosen.original_filename}`,
+                      url,
+                      durationSec: chosen.duration_sec || meta.durationSec,
+                      startAtSec: startAt,
+                      trimStartSec: 0,
+                      trimEndSec: chosen.duration_sec || meta.durationSec,
+                      volume: 1,
+                      replaceOriginal: prev.length === 0 && originalVolume === 1,
+                    },
+                  ]);
+                  onToast(`Audio de "${chosen.original_filename}" añadido como pista.`);
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : 'No se pudo cargar ese audio');
+                }
+              }}
+            >
+              <option value="">+ Audio de vídeo subido...</option>
+              {libraryVideos.map((lv) => (
+                <option key={lv.id} value={lv.id}>
+                  {lv.original_filename}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             className="btn btn-sm"

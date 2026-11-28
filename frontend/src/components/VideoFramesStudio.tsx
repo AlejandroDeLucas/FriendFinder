@@ -153,12 +153,13 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
     onToast(`¡Listo! 1.º y último frame extraídos de ${videos.length} vídeo(s).`);
   };
 
-  const selectLibraryVideo = (item: MediaItem) => {
+  const selectLibraryVideo = (item: MediaItem, targetTool?: StudioTool) => {
     const url = assetUrl.mediaStream(item.id);
     if (!url) {
       onToast('Este vídeo ya no tiene el original disponible.');
       return;
     }
+    if (targetTool) setStudioTool(targetTool);
     setActiveVideo((prev) => {
       if (prev?.isLocalBlob) URL.revokeObjectURL(prev.url);
       return {
@@ -166,9 +167,11 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
         url,
         filename: item.original_filename,
         sizeBytes: item.file_size,
+        durationSec: item.duration_sec ?? undefined,
         isLocalBlob: false,
       };
     });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const openBatchVideoInEditor = (item: BatchVideoItem) => {
@@ -276,10 +279,30 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
             transiciones.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {libraryVideos.length > 0 && studioTool !== 'merge' && (
+            <select
+              aria-label="Elegir vídeo ya subido"
+              className="select"
+              style={{ width: 'auto', maxWidth: 230, fontSize: '0.84rem' }}
+              value={activeVideo && !activeVideo.isLocalBlob ? activeVideo.id : ''}
+              onChange={(e) => {
+                const chosen = libraryVideos.find((v) => v.id === e.target.value);
+                if (chosen) selectLibraryVideo(chosen);
+              }}
+            >
+              <option value="">Elegir vídeo ya subido ({libraryVideos.length})...</option>
+              {libraryVideos.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.original_filename}
+                  {v.duration_sec ? ` (${formatTime(v.duration_sec)})` : ''}
+                </option>
+              ))}
+            </select>
+          )}
           {(activeVideo || batchItems.length > 0) && (
             <button className="btn" onClick={() => inputRef.current?.click()}>
-              <Upload size={15} /> Elegir vídeo(s)
+              <Upload size={15} /> Subir otro vídeo
             </button>
           )}
           {activeVideo && (
@@ -341,7 +364,7 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
       ) : (
         <>
           {!activeVideo && batchItems.length === 0 && (
-            <div className="panel" style={{ marginBottom: 20 }}>
+            <div className="panel" style={{ marginBottom: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div
                 className={`dropzone ${dragging ? 'dragging' : ''}`}
                 onClick={() => inputRef.current?.click()}
@@ -367,6 +390,40 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
                   con transiciones
                 </p>
               </div>
+
+              {libraryVideos.length > 0 && (
+                <div>
+                  <div
+                    style={{
+                      fontSize: '0.84rem',
+                      fontWeight: 700,
+                      color: 'var(--ink-secondary)',
+                      marginBottom: 8,
+                    }}
+                  >
+                    O elige directamente un vídeo ya subido ({libraryVideos.length}):
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {libraryVideos.map((lv) => (
+                      <button
+                        key={lv.id}
+                        type="button"
+                        className="ts-chip"
+                        style={{ padding: '6px 11px', fontFamily: 'var(--font-sans)' }}
+                        onClick={() => selectLibraryVideo(lv)}
+                      >
+                        <Play size={11} />
+                        <span style={{ fontWeight: 600 }}>{lv.original_filename}</span>
+                        {lv.duration_sec ? (
+                          <span className="mono" style={{ color: 'var(--ink-muted)' }}>
+                            {formatTime(lv.duration_sec)}
+                          </span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -633,8 +690,42 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
                     >
                       {item.original_filename}
                     </div>
-                    <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
-                      {formatBytes(item.file_size)}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+                        {formatBytes(item.file_size)}
+                      </span>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ padding: '3px 7px', fontSize: '0.72rem' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            selectLibraryVideo(item, 'frames');
+                          }}
+                        >
+                          Frames
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-dark btn-sm"
+                          style={{ padding: '3px 7px', fontSize: '0.72rem' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            selectLibraryVideo(item, 'split_audio');
+                          }}
+                        >
+                          Dividir / Audio
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </article>
