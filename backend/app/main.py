@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config
 from .database import db
-from .routers import detections, jobs, media, persons, search
+from .routers import audio, detections, jobs, media, persons, search
 from .schemas import PinVerifyRequest
 
 logging.basicConfig(
@@ -134,6 +134,7 @@ app.include_router(persons.router)
 app.include_router(detections.router)
 app.include_router(search.router)
 app.include_router(jobs.router)
+app.include_router(audio.router)
 
 # Ensure asset directories exist before mounting static routes
 config.ensure_data_dirs()

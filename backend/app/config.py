@@ -18,6 +18,7 @@ CUTOUTS_DIR = DATA_DIR / "cutouts"
 CROPS_DIR = DATA_DIR / "crops"
 THUMBS_DIR = DATA_DIR / "thumbs"
 EXPORTS_DIR = DATA_DIR / "exports"
+TEMP_AUDIO_DIR = DATA_DIR / "temp_audio"
 MODELS_DIR = DATA_DIR / "models"
 DB_PATH = DATA_DIR / "friendfinder.db"
 
@@ -30,6 +31,7 @@ ALL_DATA_DIRS = [
     CROPS_DIR,
     THUMBS_DIR,
     EXPORTS_DIR,
+    TEMP_AUDIO_DIR,
     MODELS_DIR,
 ]
 

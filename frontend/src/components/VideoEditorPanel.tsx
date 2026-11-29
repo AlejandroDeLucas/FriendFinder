@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Clipboard,
   Download,
   Film,
   GripVertical,
   Layers,
+  Link2,
   Music,
   Play,
   Plus,
@@ -15,8 +17,8 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { assetUrl, formatBytes, formatTime } from '../api';
-import type { MediaItem } from '../types';
+import { api, assetUrl, formatBytes, formatTime, getEngineMode } from '../api';
+import type { ExtractedUrlAudio, MediaItem } from '../types';
 import {
   type AudioMixConfig,
   type AudioTrackItem,
@@ -67,6 +69,13 @@ export function VideoEditorPanel({
   // ---------- Audio Extraction State ----------
   const [extractedAudio, setExtractedAudio] = useState<ExtractedAudioResult | null>(null);
   const [extractingAudio, setExtractingAudio] = useState(false);
+
+  // ---------- YouTube / Platform URL Audio Extractor State ----------
+  const [urlInput, setUrlInput] = useState('');
+  const [urlFormat, setUrlFormat] = useState<'mp3' | 'wav' | 'm4a' | 'best'>('mp3');
+  const [extractingUrl, setExtractingUrl] = useState(false);
+  const [urlAudioResult, setUrlAudioResult] = useState<ExtractedUrlAudio | null>(null);
+  const [urlError, setUrlError] = useState<string | null>(null);
 
   // ---------- Audio Replacement / Mixing State ----------
   const [originalVolume, setOriginalVolume] = useState<number>(1);
@@ -243,6 +252,78 @@ export function VideoEditorPanel({
       onToast(err instanceof Error ? err.message : 'No se pudo extraer el audio');
     } finally {
       setExtractingAudio(false);
+    }
+  };
+
+  // ---------- Handlers: Extract Audio from YouTube / Other Platforms ----------
+  const handlePasteUrl = async () => {
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+        onToast('Pega el enlace directamente en el campo con Ctrl+V / ⌘V.');
+        return;
+      }
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        onToast('El portapapeles está vacío.');
+        return;
+      }
+      setUrlInput(text);
+      setUrlError(null);
+    } catch {
+      onToast('Pega el enlace en el campo con Ctrl+V / ⌘V.');
+    }
+  };
+
+  const handleExtractFromUrl = async () => {
+    const trimmed = urlInput.trim();
+    if (!trimmed || extractingUrl) return;
+    setExtractingUrl(true);
+    setUrlError(null);
+    try {
+      const res = await api.extractAudioFromUrl(trimmed, urlFormat);
+      if (res.blob && res.download_url.startsWith('blob:')) {
+        trackUrl(res.download_url);
+      }
+      setUrlAudioResult(res);
+      onToast(`Audio extraído: "${res.title}" (${res.format.toUpperCase()}).`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo extraer el audio de esa URL.';
+      setUrlError(msg);
+      onToast(msg);
+    } finally {
+      setExtractingUrl(false);
+    }
+  };
+
+  const handleUseUrlAudioAsTrack = async () => {
+    if (!urlAudioResult) return;
+    try {
+      let dur = urlAudioResult.duration_sec;
+      if (!dur || dur <= 0) {
+        const meta = await probeAudioMeta(urlAudioResult.download_url);
+        dur = meta.durationSec;
+      }
+      const startAt = Math.max(
+        0,
+        Math.round((videoElementRef?.current?.currentTime || 0) * 10) / 10
+      );
+      setAudioTracks((prev) => [
+        ...prev,
+        {
+          id: uid(),
+          name: urlAudioResult.title || urlAudioResult.filename,
+          url: urlAudioResult.download_url,
+          durationSec: dur,
+          startAtSec: startAt,
+          trimStartSec: 0,
+          trimEndSec: dur,
+          volume: 1,
+          replaceOriginal: prev.length === 0 && originalVolume === 1,
+        },
+      ]);
+      onToast(`"${urlAudioResult.title}" añadido como pista de audio al editor.`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'No se pudo añadir la pista al editor');
     }
   };
 
@@ -927,8 +1008,179 @@ export function VideoEditorPanel({
     });
   }
 
+  const isServerMode = getEngineMode() === 'server';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Extract Audio from YouTube, TikTok, Instagram, X, Vimeo, SoundCloud, etc. */}
+      {showSplitAndAudio && (
+        <div className="editor-subcard">
+          <div className="editor-subcard-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Link2 size={17} style={{ color: 'var(--accent)' }} />
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
+                  Extraer audio de YouTube u otras plataformas
+                </h3>
+                <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
+                  Pega un enlace de YouTube, TikTok, Instagram, X, Vimeo o SoundCloud para
+                  descargarlo o usarlo como pista de audio.
+                </div>
+              </div>
+            </div>
+            <span className={`badge ${isServerMode ? 'badge-success' : 'badge-warning'}`}>
+              {isServerMode ? 'yt-dlp activo' : 'Requiere Servidor IA para YouTube'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              id="input-url-audio-extract"
+              type="url"
+              className="input"
+              style={{ flex: 1, minWidth: 220 }}
+              placeholder="https://www.youtube.com/watch?v=... (o TikTok, Instagram, SoundCloud...)"
+              value={urlInput}
+              onChange={(e) => {
+                setUrlInput(e.target.value);
+                if (urlError) setUrlError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleExtractFromUrl();
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handlePasteUrl()}
+              title="Pegar enlace desde el portapapeles"
+            >
+              <Clipboard size={14} /> Pegar
+            </button>
+            <select
+              aria-label="Formato de audio"
+              className="select"
+              style={{ width: 'auto', padding: '7px 10px', fontSize: '0.82rem' }}
+              value={urlFormat}
+              onChange={(e) => setUrlFormat(e.target.value as 'mp3' | 'wav' | 'm4a' | 'best')}
+            >
+              <option value="mp3">MP3</option>
+              <option value="wav">WAV</option>
+              <option value="m4a">M4A</option>
+              <option value="best">Original</option>
+            </select>
+            <button
+              id="btn-extract-url-audio"
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!urlInput.trim() || extractingUrl}
+              onClick={() => void handleExtractFromUrl()}
+            >
+              <Music size={14} />
+              {extractingUrl ? 'Extrayendo...' : 'Extraer audio'}
+            </button>
+          </div>
+
+          {urlError && (
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'hsla(4, 70%, 50%, 0.08)',
+                color: 'var(--danger)',
+                fontSize: '0.8rem',
+              }}
+            >
+              {urlError}
+            </div>
+          )}
+
+          {urlAudioResult && (
+            <div className="audio-track-card" style={{ gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                {urlAudioResult.thumbnail && (
+                  <img
+                    src={urlAudioResult.thumbnail}
+                    alt={urlAudioResult.title}
+                    style={{
+                      width: 72,
+                      height: 44,
+                      borderRadius: 6,
+                      objectFit: 'cover',
+                      flexShrink: 0,
+                      background: '#111',
+                    }}
+                  />
+                )}
+                <div style={{ flex: 1, minWidth: 160 }}>
+                  <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{urlAudioResult.title}</div>
+                  <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+                    {urlAudioResult.uploader ? `${urlAudioResult.uploader} · ` : ''}
+                    {urlAudioResult.duration_sec > 0
+                      ? `${formatTime(urlAudioResult.duration_sec)} · `
+                      : ''}
+                    {urlAudioResult.format.toUpperCase()} · {formatBytes(urlAudioResult.file_size)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setUrlAudioResult(null)}
+                  aria-label="Cerrar audio extraído"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                }}
+              >
+                <audio
+                  src={urlAudioResult.download_url}
+                  controls
+                  style={{ flex: 1, minWidth: 220 }}
+                />
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {urlAudioResult.blob ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() =>
+                        downloadBlob(urlAudioResult.blob!, urlAudioResult.filename)
+                      }
+                    >
+                      <Download size={14} /> Descargar
+                    </button>
+                  ) : (
+                    <a
+                      className="btn btn-primary btn-sm"
+                      href={urlAudioResult.download_url}
+                      download={urlAudioResult.filename}
+                    >
+                      <Download size={14} /> Descargar {urlAudioResult.format.toUpperCase()}
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-dark btn-sm"
+                    onClick={() => void handleUseUrlAudioAsTrack()}
+                    title="Añade este audio como nueva pista en el mezclador del vídeo"
+                  >
+                    <Plus size={14} /> Usar como pista en vídeo
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {showSplitAndAudio && activeClip && (
         <>
           {/* 1. Visual Filmstrip + Split Video in Two */}

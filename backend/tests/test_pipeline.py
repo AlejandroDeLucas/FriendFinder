@@ -716,3 +716,63 @@ def test_person_tags_and_backup_export_import(isolated_env):
     embs = {pid: vec for pid, _name, vec in db.get_all_person_embeddings()}
     assert restored[0]["id"] in embs
     assert embs[restored[0]["id"]][42] > 0.99
+
+
+def test_audio_extract_url_validation_and_download(isolated_env, monkeypatch):
+    """Verify /api/audio/extract-url blocks local/invalid URLs and serves extracted audio cleanly."""
+    from pathlib import Path
+    from app import config as cfg
+    import yt_dlp
+
+    client = isolated_env["client"]
+    temp_audio_dir = isolated_env["dirs"]["DATA_DIR"] / "temp_audio"
+    monkeypatch.setattr(cfg, "TEMP_AUDIO_DIR", temp_audio_dir)
+
+    # 1. Invalid scheme & localhost SSRF must be rejected with 400
+    bad_scheme = client.post("/api/audio/extract-url", json={"url": "file:///etc/passwd", "format": "mp3"})
+    assert bad_scheme.status_code == 400
+    ssrf_local = client.post(
+        "/api/audio/extract-url",
+        json={"url": "http://127.0.0.1:8000/api/stats", "format": "mp3"},
+    )
+    assert ssrf_local.status_code == 400
+
+    # 2. Mock yt_dlp.YoutubeDL to simulate a YouTube audio download without network calls
+    class FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=True):
+            out_dir = Path(self.opts["outtmpl"]).parent
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "track.m4a").write_bytes(b"FAKE-M4A-AUDIO-BYTES")
+            return {
+                "title": "Cancion Demo YouTube",
+                "uploader": "Canal Prueba",
+                "duration": 185.0,
+                "thumbnail": "https://img.youtube.com/vi/demo/0.jpg",
+            }
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+
+    res = client.post(
+        "/api/audio/extract-url",
+        json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "format": "best"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["title"] == "Cancion Demo YouTube"
+    assert data["uploader"] == "Canal Prueba"
+    assert data["duration_sec"] == 185.0
+    assert data["filename"] == "Cancion_Demo_YouTube.m4a"
+    assert data["download_url"].startswith("/api/audio/download/")
+
+    dl = client.get(data["download_url"])
+    assert dl.status_code == 200
+    assert dl.content == b"FAKE-M4A-AUDIO-BYTES"

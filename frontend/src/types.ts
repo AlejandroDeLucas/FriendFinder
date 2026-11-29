@@ -201,3 +201,18 @@ export interface SystemStats {
     onnx_providers: string;
   };
 }
+
+export interface ExtractedUrlAudio {
+  token: string;
+  title: string;
+  uploader: string;
+  duration_sec: number;
+  thumbnail: string | null;
+  format: string;
+  filename: string;
+  file_size: number;
+  download_url: string;
+  ffmpeg_used?: boolean;
+  blob?: Blob;
+}
+

@@ -33,6 +33,7 @@ import {
 import type {
   AppSettings,
   Detection,
+  ExtractedUrlAudio,
   JobInfo,
   MediaItem,
   PersonDetail,
@@ -40,6 +41,7 @@ import type {
   SearchResult,
   SystemStats,
 } from './types';
+import { extractAudioFromVideoUrl } from './videoEditor';
 
 const API_BASE_STORAGE_KEY = 'friendfinder_api_base';
 const PIN_STORAGE_KEY = 'friendfinder_access_pin';
@@ -562,5 +564,57 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+  },
+
+  extractAudioFromUrl: async (
+    rawUrl: string,
+    format: 'mp3' | 'wav' | 'm4a' | 'best' = 'mp3'
+  ): Promise<ExtractedUrlAudio> => {
+    const cleanUrl = rawUrl.trim();
+    if (!/^https?:\/\/.+/i.test(cleanUrl)) {
+      throw new Error('Introduce un enlace válido que empiece por https:// o http://');
+    }
+
+    const mode = await initEngineMode();
+    if (mode === 'server') {
+      const res = await request<ExtractedUrlAudio>('/api/audio/extract-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: cleanUrl, format }),
+      });
+      return {
+        ...res,
+        download_url: withPinQuery(withBase(res.download_url)),
+      };
+    }
+
+    // Autonomous browser mode: direct CORS-enabled media URLs work natively;
+    // platforms like YouTube/TikTok/Instagram require the local Python backend (yt-dlp).
+    const looksDirectMedia = /\.(mp4|webm|mov|m4v|mp3|wav|m4a|ogg|aac)(\?.*)?$/i.test(cleanUrl);
+    if (looksDirectMedia) {
+      try {
+        const pathname = new URL(cleanUrl).pathname;
+        const baseName = decodeURIComponent(pathname.split('/').pop() || 'audio_url');
+        const extracted = await extractAudioFromVideoUrl(cleanUrl, baseName);
+        return {
+          token: `browser_${Date.now()}`,
+          title: baseName.replace(/\.[^.]+$/, ''),
+          uploader: new URL(cleanUrl).hostname,
+          duration_sec: Math.round(extracted.durationSec * 10) / 10,
+          thumbnail: null,
+          format: 'wav',
+          filename: extracted.filename,
+          file_size: extracted.blob.size,
+          download_url: extracted.url,
+          blob: extracted.blob,
+        };
+      } catch {
+        // Fall through to helpful backend guidance
+      }
+    }
+
+    throw new Error(
+      'YouTube, TikTok, Instagram y otras plataformas bloquean descargas directas desde el navegador (CORS). Para extraer audio desde cualquier enlace con yt-dlp, inicia el servidor local (./run.sh o ./run-cloudflare.sh) y pon su URL en Ajustes → Conexión Cloudflare.'
+    );
   },
 };

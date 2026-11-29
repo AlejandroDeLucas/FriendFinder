@@ -63,3 +63,9 @@ class ExportRequest(BaseModel):
     include_originals: bool = False
     only_kept: bool = True
     extra: dict[str, Any] | None = None
+
+
+class AudioExtractUrlRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    format: str = Field(default="mp3", pattern="^(mp3|wav|m4a|best)$")
+
