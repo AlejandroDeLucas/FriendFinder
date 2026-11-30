@@ -209,10 +209,12 @@ export interface ExtractedUrlAudio {
   duration_sec: number;
   thumbnail: string | null;
   format: string;
+  media_kind?: 'audio' | 'video';
   filename: string;
   file_size: number;
   download_url: string;
   ffmpeg_used?: boolean;
+  source?: string;
   blob?: Blob;
 }
 

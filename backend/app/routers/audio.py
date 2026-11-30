@@ -83,20 +83,29 @@ def _extract_audio_sync(url: str, requested_format: str) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     has_ffmpeg = bool(shutil.which("ffmpeg"))
-    use_postprocessor = has_ffmpeg and requested_format in ("mp3", "wav", "m4a")
+    is_video_mode = requested_format == "mp4"
+    use_postprocessor = (not is_video_mode) and has_ffmpeg and requested_format in ("mp3", "wav", "m4a")
+
+    ydl_format = (
+        "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+        if is_video_mode
+        else "bestaudio[ext=m4a]/bestaudio/best"
+    )
 
     ydl_opts: dict[str, Any] = {
-        "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "format": ydl_format,
         "outtmpl": str(out_dir / "track.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 25,
         "retries": 2,
-        "max_filesize": 180 * 1024 * 1024,  # 180 MB safety cap
+        "max_filesize": 250 * 1024 * 1024,  # 250 MB safety cap
     }
 
-    if use_postprocessor:
+    if is_video_mode and has_ffmpeg:
+        ydl_opts["merge_output_format"] = "mp4"
+    elif use_postprocessor:
         ydl_opts["postprocessors"] = [
             {
                 "key": "FFmpegExtractAudio",
@@ -118,9 +127,9 @@ def _extract_audio_sync(url: str, requested_format: str) -> dict[str, Any]:
         # Keep error message concise and user-friendly
         if len(msg) > 260:
             msg = msg[:260] + "..."
-        raise RuntimeError(f"No se pudo extraer el audio de esta URL: {msg}") from exc
+        raise RuntimeError(f"No se pudo descargar de esta URL: {msg}") from exc
 
-    # Locate the downloaded/converted audio file in out_dir
+    # Locate the downloaded/converted media file in out_dir
     files = sorted(
         [p for p in out_dir.iterdir() if p.is_file() and not p.name.endswith(".part")],
         key=lambda p: p.stat().st_size,
@@ -128,11 +137,11 @@ def _extract_audio_sync(url: str, requested_format: str) -> dict[str, Any]:
     )
     if not files:
         shutil.rmtree(out_dir, ignore_errors=True)
-        raise RuntimeError("No se generó ningún archivo de audio descargable.")
+        raise RuntimeError("No se generó ningún archivo descargable.")
 
-    audio_file = files[0]
-    actual_ext = audio_file.suffix.lstrip(".").lower() or "m4a"
-    title = str(info.get("title") or "Audio extraído")
+    media_file = files[0]
+    actual_ext = media_file.suffix.lstrip(".").lower() or ("mp4" if is_video_mode else "m4a")
+    title = str(info.get("title") or ("Vídeo descargado" if is_video_mode else "Audio extraído"))
     uploader = str(info.get("uploader") or info.get("channel") or info.get("extractor_key") or "")
     duration_sec = float(info.get("duration") or 0.0)
     thumbnail = info.get("thumbnail")
@@ -140,11 +149,11 @@ def _extract_audio_sync(url: str, requested_format: str) -> dict[str, Any]:
 
     # Rename file inside token folder to the clean filename so FileResponse serves it neatly
     final_path = out_dir / download_filename
-    if audio_file != final_path:
+    if media_file != final_path:
         try:
-            audio_file.rename(final_path)
+            media_file.rename(final_path)
         except OSError:
-            final_path = audio_file
+            final_path = media_file
 
     return {
         "token": token,
@@ -153,10 +162,12 @@ def _extract_audio_sync(url: str, requested_format: str) -> dict[str, Any]:
         "duration_sec": round(duration_sec, 1),
         "thumbnail": str(thumbnail) if thumbnail else None,
         "format": actual_ext,
+        "media_kind": "video" if is_video_mode else "audio",
         "filename": final_path.name,
         "file_size": final_path.stat().st_size,
         "download_url": f"/api/audio/download/{token}",
         "ffmpeg_used": use_postprocessor,
+        "source": "yt-dlp",
     }
 
 

@@ -568,7 +568,7 @@ export const api = {
 
   extractAudioFromUrl: async (
     rawUrl: string,
-    format: 'mp3' | 'wav' | 'm4a' | 'best' = 'mp3'
+    format: 'mp3' | 'wav' | 'm4a' | 'best' | 'mp4' = 'mp3'
   ): Promise<ExtractedUrlAudio> => {
     const cleanUrl = rawUrl.trim();
     if (!/^https?:\/\/.+/i.test(cleanUrl)) {
@@ -588,33 +588,86 @@ export const api = {
       };
     }
 
-    // Autonomous browser mode: direct CORS-enabled media URLs work natively;
-    // platforms like YouTube/TikTok/Instagram require the local Python backend (yt-dlp).
+    // 1. Try our same-origin Cloudflare Worker Edge proxy (/api/edge/extract-media)
+    //    which fetches remote videos/audio server-side without browser CORS restrictions.
+    try {
+      const edgeRes = await fetch('/api/edge/extract-media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: cleanUrl,
+          mode: format === 'mp4' ? 'video' : 'audio',
+        }),
+      });
+      const ct = (edgeRes.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('application/json')) {
+        const data = (await edgeRes.json()) as ExtractedUrlAudio & { detail?: string };
+        if (edgeRes.ok && data.download_url) {
+          return data;
+        }
+        if (data.detail) {
+          throw new Error(data.detail);
+        }
+      }
+    } catch (edgeErr) {
+      // If the Edge endpoint returned a meaningful resolution error (not a 404/HTML from Vite dev),
+      // surface it directly unless we can still try a direct media URL below.
+      const isDirectMedia = /\.(mp4|webm|mov|m4v|mp3|wav|m4a|ogg|aac)(\?.*)?$/i.test(cleanUrl);
+      if (edgeErr instanceof Error && !isDirectMedia && !/Failed to fetch|NetworkError/i.test(edgeErr.message)) {
+        throw edgeErr;
+      }
+    }
+
+    // 2. Local dev fallback (when Cloudflare Worker isn't mounted): direct CORS-enabled media URLs
     const looksDirectMedia = /\.(mp4|webm|mov|m4v|mp3|wav|m4a|ogg|aac)(\?.*)?$/i.test(cleanUrl);
     if (looksDirectMedia) {
       try {
         const pathname = new URL(cleanUrl).pathname;
         const baseName = decodeURIComponent(pathname.split('/').pop() || 'audio_url');
-        const extracted = await extractAudioFromVideoUrl(cleanUrl, baseName);
-        return {
-          token: `browser_${Date.now()}`,
-          title: baseName.replace(/\.[^.]+$/, ''),
-          uploader: new URL(cleanUrl).hostname,
-          duration_sec: Math.round(extracted.durationSec * 10) / 10,
-          thumbnail: null,
-          format: 'wav',
-          filename: extracted.filename,
-          file_size: extracted.blob.size,
-          download_url: extracted.url,
-          blob: extracted.blob,
-        };
+        if (format === 'mp4') {
+          const resp = await fetch(cleanUrl);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            const url = URL.createObjectURL(blob);
+            return {
+              token: `browser_${Date.now()}`,
+              title: baseName.replace(/\.[^.]+$/, ''),
+              uploader: new URL(cleanUrl).hostname,
+              duration_sec: 0,
+              thumbnail: null,
+              format: (baseName.split('.').pop() || 'mp4').toLowerCase(),
+              media_kind: 'video',
+              filename: baseName,
+              file_size: blob.size,
+              download_url: url,
+              source: 'direct',
+              blob,
+            };
+          }
+        } else {
+          const extracted = await extractAudioFromVideoUrl(cleanUrl, baseName);
+          return {
+            token: `browser_${Date.now()}`,
+            title: baseName.replace(/\.[^.]+$/, ''),
+            uploader: new URL(cleanUrl).hostname,
+            duration_sec: Math.round(extracted.durationSec * 10) / 10,
+            thumbnail: null,
+            format: 'wav',
+            media_kind: 'audio',
+            filename: extracted.filename,
+            file_size: extracted.blob.size,
+            download_url: extracted.url,
+            source: 'direct',
+            blob: extracted.blob,
+          };
+        }
       } catch {
-        // Fall through to helpful backend guidance
+        // Fall through to guidance
       }
     }
 
     throw new Error(
-      'YouTube, TikTok, Instagram y otras plataformas bloquean descargas directas desde el navegador (CORS). Para extraer audio desde cualquier enlace con yt-dlp, inicia el servidor local (./run.sh o ./run-cloudflare.sh) y pon su URL en Ajustes → Conexión Cloudflare.'
+      'No se pudo descargar desde esta URL sin el proxy Edge de Cloudflare o el Servidor IA local (yt-dlp). Despliega en Cloudflare Workers o conecta tu servidor local en Ajustes → Conexión Cloudflare.'
     );
   },
 };

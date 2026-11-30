@@ -174,6 +174,21 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const loadRemoteVideoUrl = (url: string, filename: string) => {
+    setActiveVideo((prev) => {
+      if (prev?.isLocalBlob) URL.revokeObjectURL(prev.url);
+      return {
+        id: `url_${Date.now()}`,
+        url,
+        filename,
+        sizeBytes: 0,
+        isLocalBlob: false,
+      };
+    });
+    onToast(`Vídeo "${filename}" abierto en el editor.`);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const openBatchVideoInEditor = (item: BatchVideoItem) => {
     setActiveVideo((prev) => {
       if (prev?.isLocalBlob && !batchUrlsRef.current.has(prev.url)) {
@@ -415,6 +430,7 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
               activeClip={null}
               videoElementRef={videoRef}
               libraryVideos={libraryVideos}
+              onLoadVideoUrl={loadRemoteVideoUrl}
               onToast={onToast}
             />
           )}
@@ -505,6 +521,7 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
               activeClip={activeEditorClip}
               videoElementRef={videoRef}
               libraryVideos={libraryVideos}
+              onLoadVideoUrl={loadRemoteVideoUrl}
               onToast={onToast}
             />
           )}

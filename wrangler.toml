@@ -1,4 +1,5 @@
 name = "friendfinder"
+main = "worker/index.js"
 compatibility_date = "2026-01-01"
 
 [build]
@@ -6,4 +7,6 @@ command = "npm run build"
 
 [assets]
 directory = "./frontend/dist"
+binding = "ASSETS"
 not_found_handling = "single-page-application"
+run_worker_first = ["/api/edge/*"]

@@ -44,6 +44,7 @@ interface Props {
   activeClip: EditorClip | null;
   videoElementRef?: React.RefObject<HTMLVideoElement | null>;
   libraryVideos: MediaItem[];
+  onLoadVideoUrl?: (url: string, filename: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -56,6 +57,7 @@ export function VideoEditorPanel({
   activeClip,
   videoElementRef,
   libraryVideos,
+  onLoadVideoUrl,
   onToast,
 }: Props) {
   // ---------- Filmstrip & Split State ----------
@@ -70,9 +72,9 @@ export function VideoEditorPanel({
   const [extractedAudio, setExtractedAudio] = useState<ExtractedAudioResult | null>(null);
   const [extractingAudio, setExtractingAudio] = useState(false);
 
-  // ---------- YouTube / Platform URL Audio Extractor State ----------
+  // ---------- YouTube / Platform URL Video & Audio Extractor State ----------
   const [urlInput, setUrlInput] = useState('');
-  const [urlFormat, setUrlFormat] = useState<'mp3' | 'wav' | 'm4a' | 'best'>('mp3');
+  const [urlFormat, setUrlFormat] = useState<'mp4' | 'mp3' | 'wav' | 'm4a' | 'best'>('mp4');
   const [extractingUrl, setExtractingUrl] = useState(false);
   const [urlAudioResult, setUrlAudioResult] = useState<ExtractedUrlAudio | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -285,13 +287,33 @@ export function VideoEditorPanel({
         trackUrl(res.download_url);
       }
       setUrlAudioResult(res);
-      onToast(`Audio extraído: "${res.title}" (${res.format.toUpperCase()}).`);
+      const kindLabel = res.media_kind === 'video' ? 'Vídeo listo' : 'Audio extraído';
+      onToast(`${kindLabel}: "${res.title}" (${res.format.toUpperCase()}).`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'No se pudo extraer el audio de esa URL.';
+      const msg = err instanceof Error ? err.message : 'No se pudo descargar desde esa URL.';
       setUrlError(msg);
       onToast(msg);
     } finally {
       setExtractingUrl(false);
+    }
+  };
+
+  const handleAddUrlVideoToMerge = async () => {
+    if (!urlAudioResult) return;
+    try {
+      const meta = await probeVideoMeta(urlAudioResult.download_url);
+      const clip: EditorClip = {
+        id: uid(),
+        filename: urlAudioResult.filename,
+        url: urlAudioResult.download_url,
+        durationSec: meta.durationSec,
+        width: meta.width,
+        height: meta.height,
+      };
+      setMergeClips((prev) => [...prev, clip]);
+      onToast(`"${urlAudioResult.title}" añadido a la lista para unir vídeos.`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'No se pudo añadir el vídeo a la lista');
     }
   };
 
@@ -1012,7 +1034,7 @@ export function VideoEditorPanel({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Extract Audio from YouTube, TikTok, Instagram, X, Vimeo, SoundCloud, etc. */}
+      {/* Download Video or Extract Audio from YouTube, TikTok, Direct URLs, etc. (CORS-free via Cloudflare Edge or yt-dlp) */}
       {showSplitAndAudio && (
         <div className="editor-subcard">
           <div className="editor-subcard-header">
@@ -1020,16 +1042,16 @@ export function VideoEditorPanel({
               <Link2 size={17} style={{ color: 'var(--accent)' }} />
               <div>
                 <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
-                  Extraer audio de YouTube u otras plataformas
+                  Descargar vídeo o audio desde URL (sin bloqueo CORS)
                 </h3>
                 <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
-                  Pega un enlace de YouTube, TikTok, Instagram, X, Vimeo o SoundCloud para
-                  descargarlo o usarlo como pista de audio.
+                  Pega un enlace de YouTube, TikTok, un vídeo directo (.mp4/.webm) o cualquier web
+                  para descargarlo, editarlo o extraer su sonido.
                 </div>
               </div>
             </div>
-            <span className={`badge ${isServerMode ? 'badge-success' : 'badge-warning'}`}>
-              {isServerMode ? 'yt-dlp activo' : 'Requiere Servidor IA para YouTube'}
+            <span className="badge badge-success">
+              {isServerMode ? 'Servidor IA (yt-dlp)' : 'Proxy Edge Cloudflare (sin CORS)'}
             </span>
           </div>
 
@@ -1039,7 +1061,7 @@ export function VideoEditorPanel({
               type="url"
               className="input"
               style={{ flex: 1, minWidth: 220 }}
-              placeholder="https://www.youtube.com/watch?v=... (o TikTok, Instagram, SoundCloud...)"
+              placeholder="https://www.youtube.com/watch?v=... (TikTok, .mp4 directo, SoundCloud...)"
               value={urlInput}
               onChange={(e) => {
                 setUrlInput(e.target.value);
@@ -1058,16 +1080,19 @@ export function VideoEditorPanel({
               <Clipboard size={14} /> Pegar
             </button>
             <select
-              aria-label="Formato de audio"
+              aria-label="Formato de descarga"
               className="select"
               style={{ width: 'auto', padding: '7px 10px', fontSize: '0.82rem' }}
               value={urlFormat}
-              onChange={(e) => setUrlFormat(e.target.value as 'mp3' | 'wav' | 'm4a' | 'best')}
+              onChange={(e) =>
+                setUrlFormat(e.target.value as 'mp4' | 'mp3' | 'wav' | 'm4a' | 'best')
+              }
             >
-              <option value="mp3">MP3</option>
-              <option value="wav">WAV</option>
-              <option value="m4a">M4A</option>
-              <option value="best">Original</option>
+              <option value="mp4">Vídeo MP4</option>
+              <option value="mp3">Audio MP3</option>
+              <option value="wav">Audio WAV</option>
+              <option value="m4a">Audio M4A</option>
+              <option value="best">Audio original</option>
             </select>
             <button
               id="btn-extract-url-audio"
@@ -1076,8 +1101,12 @@ export function VideoEditorPanel({
               disabled={!urlInput.trim() || extractingUrl}
               onClick={() => void handleExtractFromUrl()}
             >
-              <Music size={14} />
-              {extractingUrl ? 'Extrayendo...' : 'Extraer audio'}
+              {urlFormat === 'mp4' ? <Film size={14} /> : <Music size={14} />}
+              {extractingUrl
+                ? 'Descargando...'
+                : urlFormat === 'mp4'
+                ? 'Obtener vídeo'
+                : 'Extraer audio'}
             </button>
           </div>
 
@@ -1095,89 +1124,155 @@ export function VideoEditorPanel({
             </div>
           )}
 
-          {urlAudioResult && (
-            <div className="audio-track-card" style={{ gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                {urlAudioResult.thumbnail && (
-                  <img
-                    src={urlAudioResult.thumbnail}
-                    alt={urlAudioResult.title}
-                    style={{
-                      width: 72,
-                      height: 44,
-                      borderRadius: 6,
-                      objectFit: 'cover',
-                      flexShrink: 0,
-                      background: '#111',
-                    }}
-                  />
-                )}
-                <div style={{ flex: 1, minWidth: 160 }}>
-                  <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{urlAudioResult.title}</div>
-                  <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
-                    {urlAudioResult.uploader ? `${urlAudioResult.uploader} · ` : ''}
-                    {urlAudioResult.duration_sec > 0
-                      ? `${formatTime(urlAudioResult.duration_sec)} · `
-                      : ''}
-                    {urlAudioResult.format.toUpperCase()} · {formatBytes(urlAudioResult.file_size)}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => setUrlAudioResult(null)}
-                  aria-label="Cerrar audio extraído"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                }}
-              >
-                <audio
-                  src={urlAudioResult.download_url}
-                  controls
-                  style={{ flex: 1, minWidth: 220 }}
-                />
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {urlAudioResult.blob ? (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() =>
-                        downloadBlob(urlAudioResult.blob!, urlAudioResult.filename)
-                      }
-                    >
-                      <Download size={14} /> Descargar
-                    </button>
-                  ) : (
-                    <a
-                      className="btn btn-primary btn-sm"
-                      href={urlAudioResult.download_url}
-                      download={urlAudioResult.filename}
-                    >
-                      <Download size={14} /> Descargar {urlAudioResult.format.toUpperCase()}
-                    </a>
+          {urlAudioResult && (() => {
+            const isVideoResult = urlAudioResult.media_kind === 'video';
+            const downloadHref = urlAudioResult.download_url.startsWith('/api/edge/proxy?')
+              ? `${urlAudioResult.download_url}&download=1`
+              : urlAudioResult.download_url;
+            return (
+              <div className="audio-track-card" style={{ gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  {urlAudioResult.thumbnail && (
+                    <img
+                      src={urlAudioResult.thumbnail}
+                      alt={urlAudioResult.title}
+                      style={{
+                        width: 72,
+                        height: 44,
+                        borderRadius: 6,
+                        objectFit: 'cover',
+                        flexShrink: 0,
+                        background: '#111',
+                      }}
+                    />
                   )}
+                  <div style={{ flex: 1, minWidth: 160 }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{urlAudioResult.title}</div>
+                    <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+                      {urlAudioResult.uploader ? `${urlAudioResult.uploader} · ` : ''}
+                      {urlAudioResult.duration_sec > 0
+                        ? `${formatTime(urlAudioResult.duration_sec)} · `
+                        : ''}
+                      {urlAudioResult.format.toUpperCase()}
+                      {urlAudioResult.file_size > 0
+                        ? ` · ${formatBytes(urlAudioResult.file_size)}`
+                        : ''}
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    className="btn btn-dark btn-sm"
-                    onClick={() => void handleUseUrlAudioAsTrack()}
-                    title="Añade este audio como nueva pista en el mezclador del vídeo"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setUrlAudioResult(null)}
+                    aria-label="Cerrar resultado"
                   >
-                    <Plus size={14} /> Usar como pista en vídeo
+                    <X size={14} />
                   </button>
                 </div>
+
+                {isVideoResult ? (
+                  <>
+                    <video
+                      src={urlAudioResult.download_url}
+                      controls
+                      playsInline
+                      style={{
+                        width: '100%',
+                        maxHeight: 280,
+                        borderRadius: 'var(--radius-sm)',
+                        background: '#000',
+                      }}
+                    />
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {urlAudioResult.blob ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() =>
+                            downloadBlob(urlAudioResult.blob!, urlAudioResult.filename)
+                          }
+                        >
+                          <Download size={14} /> Descargar vídeo
+                        </button>
+                      ) : (
+                        <a
+                          className="btn btn-primary btn-sm"
+                          href={downloadHref}
+                          download={urlAudioResult.filename}
+                        >
+                          <Download size={14} /> Descargar {urlAudioResult.format.toUpperCase()}
+                        </a>
+                      )}
+                      {onLoadVideoUrl && (
+                        <button
+                          type="button"
+                          className="btn btn-dark btn-sm"
+                          onClick={() =>
+                            onLoadVideoUrl(urlAudioResult.download_url, urlAudioResult.filename)
+                          }
+                          title="Carga este vídeo arriba para extraer frames, dividirlo o cambiar su audio"
+                        >
+                          <Film size={14} /> Abrir en editor
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleAddUrlVideoToMerge()}
+                        title="Añade este vídeo a la cola para unir vídeos"
+                      >
+                        <Plus size={14} /> Añadir a unir
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                    }}
+                  >
+                    <audio
+                      src={urlAudioResult.download_url}
+                      controls
+                      style={{ flex: 1, minWidth: 220 }}
+                    />
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {urlAudioResult.blob ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() =>
+                            downloadBlob(urlAudioResult.blob!, urlAudioResult.filename)
+                          }
+                        >
+                          <Download size={14} /> Descargar
+                        </button>
+                      ) : (
+                        <a
+                          className="btn btn-primary btn-sm"
+                          href={downloadHref}
+                          download={urlAudioResult.filename}
+                        >
+                          <Download size={14} /> Descargar {urlAudioResult.format.toUpperCase()}
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-dark btn-sm"
+                        onClick={() => void handleUseUrlAudioAsTrack()}
+                        title="Añade este audio como nueva pista en el mezclador del vídeo"
+                      >
+                        <Plus size={14} /> Usar como pista en vídeo
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
 
