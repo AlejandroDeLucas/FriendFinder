@@ -36,6 +36,7 @@ import {
   downloadBlob,
   extractVideoFilmstrip,
 } from '../videoFrames';
+import { AudioSeparatorCard, VoiceoverRecorderCard } from './AudioStudioPanels';
 
 export type VideoEditorMode = 'edit' | 'split_audio' | 'merge';
 
@@ -1274,6 +1275,46 @@ export function VideoEditorPanel({
             );
           })()}
         </div>
+      )}
+
+      {/* Voiceover Recorder (synchronized with video, separate movable takes) & AI/DSP Sound Separator */}
+      {showSplitAndAudio && (
+        <>
+          <VoiceoverRecorderCard
+            activeClip={activeClip}
+            videoElementRef={videoElementRef}
+            onAddTrackToVideo={(track) => setAudioTracks((prev) => [...prev, track])}
+            onUpdateTrackStart={(trackId, nextSec) =>
+              setAudioTracks((prev) =>
+                prev.map((x) => (x.id === trackId ? { ...x, startAtSec: nextSec } : x))
+              )
+            }
+            onToast={onToast}
+          />
+
+          <AudioSeparatorCard
+            activeClip={activeClip}
+            videoElementRef={videoElementRef}
+            onApplyMixToVideo={(mix) => {
+              setOriginalVolume(0);
+              setAudioTracks((prev) => [
+                ...prev.filter((t) => !t.name.startsWith('Mezcla IA · ')),
+                {
+                  id: uid(),
+                  name: `Mezcla IA · ${mix.filename}`,
+                  url: mix.url,
+                  durationSec: mix.durationSec,
+                  startAtSec: 0,
+                  trimStartSec: 0,
+                  trimEndSec: mix.durationSec,
+                  volume: 1,
+                  replaceOriginal: true,
+                },
+              ]);
+            }}
+            onToast={onToast}
+          />
+        </>
       )}
 
       {showSplitAndAudio && activeClip && (
