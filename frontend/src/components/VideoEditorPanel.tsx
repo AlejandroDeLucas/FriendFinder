@@ -43,9 +43,9 @@ export type VideoEditorMode = 'edit' | 'split_audio' | 'merge';
 interface Props {
   mode?: VideoEditorMode;
   activeClip: EditorClip | null;
-  videoElementRef?: React.RefObject<HTMLVideoElement | null>;
+  videoElementRef?: React.RefObject<HTMLMediaElement | null>;
   libraryVideos: MediaItem[];
-  onLoadVideoUrl?: (url: string, filename: string) => void;
+  onLoadVideoUrl?: (url: string, filename: string, isAudioOnly?: boolean) => void;
   onToast: (msg: string) => void;
 }
 
@@ -65,8 +65,8 @@ export function VideoEditorPanel({
   const [filmstrip, setFilmstrip] = useState<FilmstripThumb[]>([]);
   const [splitSec, setSplitSec] = useState<number>(1);
   const [renderedSplits, setRenderedSplits] = useState<{
-    part1?: { url: string; blob: Blob; filename: string };
-    part2?: { url: string; blob: Blob; filename: string };
+    part1?: { url: string; blob: Blob; filename: string; isAudioOnly?: boolean };
+    part2?: { url: string; blob: Blob; filename: string; isAudioOnly?: boolean };
   }>({});
 
   // ---------- Audio Extraction State ----------
@@ -103,6 +103,7 @@ export function VideoEditorPanel({
     url: string;
     blob: Blob;
     filename: string;
+    isAudioOnly?: boolean;
   } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -144,18 +145,20 @@ export function VideoEditorPanel({
 
     let cancelled = false;
     setFilmstrip([]);
-    void extractVideoFilmstrip(activeClip.url, 10)
-      .then((thumbs) => {
-        if (cancelled) {
-          thumbs.forEach((t) => URL.revokeObjectURL(t.url));
-          return;
-        }
-        thumbs.forEach((t) => trackUrl(t.url));
-        setFilmstrip(thumbs);
-      })
-      .catch(() => {
-        // optional filmstrip
-      });
+    if (!activeClip.isAudioOnly) {
+      void extractVideoFilmstrip(activeClip.url, 10)
+        .then((thumbs) => {
+          if (cancelled) {
+            thumbs.forEach((t) => URL.revokeObjectURL(t.url));
+            return;
+          }
+          thumbs.forEach((t) => trackUrl(t.url));
+          setFilmstrip(thumbs);
+        })
+        .catch(() => {
+          // optional filmstrip
+        });
+    }
     return () => {
       cancelled = true;
     };
@@ -167,7 +170,7 @@ export function VideoEditorPanel({
     tracks: audioTracks,
   };
 
-  // ---------- Handlers: Split Video ----------
+  // ---------- Handlers: Split Video or Audio ----------
   const handleUseCurrentTimeForSplit = () => {
     const v = videoElementRef?.current;
     if (!v || !activeClip) return;
@@ -226,7 +229,12 @@ export function VideoEditorPanel({
       trackUrl(url);
       setRenderedSplits((prev) => ({
         ...prev,
-        [part === 1 ? 'part1' : 'part2']: { url, blob: res.blob, filename: res.filename },
+        [part === 1 ? 'part1' : 'part2']: {
+          url,
+          blob: res.blob,
+          filename: res.filename,
+          isAudioOnly: res.isAudioOnly,
+        },
       }));
       onToast(`Parte ${part} lista para guardar.`);
     } catch (err) {
@@ -413,12 +421,14 @@ export function VideoEditorPanel({
       trackUrl(url);
       setExportedVideo((prev) => {
         if (prev) URL.revokeObjectURL(prev.url);
-        return { url, blob: res.blob, filename: res.filename };
+        return { url, blob: res.blob, filename: res.filename, isAudioOnly: res.isAudioOnly };
       });
-      onToast('¡Vídeo exportado con el nuevo audio!');
+      onToast(
+        res.isAudioOnly ? '¡Audio mezclado exportado en WAV!' : '¡Vídeo exportado con el nuevo audio!'
+      );
     } catch (err) {
       if ((err as Error).message !== 'Exportación cancelada') {
-        onToast(err instanceof Error ? err.message : 'Error exportando vídeo con audio');
+        onToast(err instanceof Error ? err.message : 'Error exportando archivo con audio');
       }
     } finally {
       setRendering(false);
@@ -431,24 +441,46 @@ export function VideoEditorPanel({
     for (const f of Array.from(files)) {
       const isVid =
         f.type.startsWith('video/') || /\.(mp4|mov|webm|mkv|m4v|avi|3gp|ogv)$/i.test(f.name);
-      if (!isVid) continue;
+      const isAud =
+        !isVid &&
+        (f.type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|aac|flac|opus)$/i.test(f.name));
+      if (!isVid && !isAud) continue;
       const url = URL.createObjectURL(f);
       trackUrl(url);
       try {
-        const meta = await probeVideoMeta(url);
-        setMergeClips((prev) => [
-          ...prev,
-          {
-            id: `mc_${uid()}`,
-            url,
-            filename: f.name,
-            durationSec: meta.durationSec,
-            width: meta.width,
-            height: meta.height,
-            sizeBytes: f.size,
-            isLocalBlob: true,
-          },
-        ]);
+        if (isAud) {
+          const meta = await probeAudioMeta(url);
+          setMergeClips((prev) => [
+            ...prev,
+            {
+              id: `mc_${uid()}`,
+              url,
+              filename: f.name,
+              durationSec: meta.durationSec,
+              width: 0,
+              height: 0,
+              sizeBytes: f.size,
+              isLocalBlob: true,
+              isAudioOnly: true,
+            },
+          ]);
+        } else {
+          const meta = await probeVideoMeta(url);
+          setMergeClips((prev) => [
+            ...prev,
+            {
+              id: `mc_${uid()}`,
+              url,
+              filename: f.name,
+              durationSec: meta.durationSec,
+              width: meta.width,
+              height: meta.height,
+              sizeBytes: f.size,
+              isLocalBlob: true,
+              isAudioOnly: false,
+            },
+          ]);
+        }
       } catch (err) {
         onToast(err instanceof Error ? err.message : `Error leyendo "${f.name}"`);
       }
@@ -492,14 +524,14 @@ export function VideoEditorPanel({
 
   const handleMergeExport = async () => {
     if (mergeClips.length < 2 || rendering) {
-      onToast('Añade al menos 2 vídeos a la lista para unirlos.');
+      onToast('Añade al menos 2 vídeos o audios a la lista para unirlos.');
       return;
     }
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setRendering(true);
     setRenderProgress(0.05);
-    setRenderStep('Uniendo vídeos y aplicando transiciones...');
+    setRenderStep('Uniendo clips y aplicando transiciones...');
 
     try {
       const res = await renderEditedVideo({
@@ -518,12 +550,12 @@ export function VideoEditorPanel({
       trackUrl(url);
       setExportedVideo((prev) => {
         if (prev) URL.revokeObjectURL(prev.url);
-        return { url, blob: res.blob, filename: res.filename };
+        return { url, blob: res.blob, filename: res.filename, isAudioOnly: res.isAudioOnly };
       });
-      onToast('¡Vídeos unidos correctamente!');
+      onToast(res.isAudioOnly ? '¡Audios unidos en WAV correctamente!' : '¡Vídeos unidos correctamente!');
     } catch (err) {
       if ((err as Error).message !== 'Exportación cancelada') {
-        onToast(err instanceof Error ? err.message : 'Error uniendo vídeos');
+        onToast(err instanceof Error ? err.message : 'Error uniendo clips');
       }
     } finally {
       setRendering(false);
@@ -971,7 +1003,7 @@ export function VideoEditorPanel({
           <div className="editor-subcard-header">
             <div>
               <strong style={{ color: 'var(--success)', fontSize: '0.94rem' }}>
-                ✓ Vídeo exportado listo
+                {exportedVideo.isAudioOnly ? '✓ Audio exportado listo' : '✓ Vídeo exportado listo'}
               </strong>
               <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
                 {exportedVideo.filename} · {formatBytes(exportedVideo.blob.size)}
@@ -983,7 +1015,8 @@ export function VideoEditorPanel({
                 className="btn btn-primary btn-sm"
                 onClick={() => downloadBlob(exportedVideo.blob, exportedVideo.filename)}
               >
-                <Download size={14} /> Descargar vídeo
+                <Download size={14} />{' '}
+                {exportedVideo.isAudioOnly ? 'Descargar audio' : 'Descargar vídeo'}
               </button>
               <button
                 type="button"
@@ -994,17 +1027,21 @@ export function VideoEditorPanel({
               </button>
             </div>
           </div>
-          <video
-            src={exportedVideo.url}
-            controls
-            playsInline
-            style={{
-              width: '100%',
-              maxHeight: 280,
-              borderRadius: 'var(--radius-sm)',
-              background: '#000',
-            }}
-          />
+          {exportedVideo.isAudioOnly ? (
+            <audio src={exportedVideo.url} controls style={{ width: '100%' }} />
+          ) : (
+            <video
+              src={exportedVideo.url}
+              controls
+              playsInline
+              style={{
+                width: '100%',
+                maxHeight: 280,
+                borderRadius: 'var(--radius-sm)',
+                background: '#000',
+              }}
+            />
+          )}
         </div>
       )}
     </>
@@ -1426,14 +1463,17 @@ export function VideoEditorPanel({
                     </button>
                   )}
                 </div>
-                {renderedSplits.part1 && (
-                  <video
-                    src={renderedSplits.part1.url}
-                    controls
-                    playsInline
-                    style={{ width: '100%', maxHeight: 160, borderRadius: 6, background: '#000' }}
-                  />
-                )}
+                {renderedSplits.part1 &&
+                  (renderedSplits.part1.isAudioOnly ? (
+                    <audio src={renderedSplits.part1.url} controls style={{ width: '100%' }} />
+                  ) : (
+                    <video
+                      src={renderedSplits.part1.url}
+                      controls
+                      playsInline
+                      style={{ width: '100%', maxHeight: 160, borderRadius: 6, background: '#000' }}
+                    />
+                  ))}
               </div>
 
               <div className="split-part-box">
@@ -1464,14 +1504,17 @@ export function VideoEditorPanel({
                     </button>
                   )}
                 </div>
-                {renderedSplits.part2 && (
-                  <video
-                    src={renderedSplits.part2.url}
-                    controls
-                    playsInline
-                    style={{ width: '100%', maxHeight: 160, borderRadius: 6, background: '#000' }}
-                  />
-                )}
+                {renderedSplits.part2 &&
+                  (renderedSplits.part2.isAudioOnly ? (
+                    <audio src={renderedSplits.part2.url} controls style={{ width: '100%' }} />
+                  ) : (
+                    <video
+                      src={renderedSplits.part2.url}
+                      controls
+                      playsInline
+                      style={{ width: '100%', maxHeight: 160, borderRadius: 6, background: '#000' }}
+                    />
+                  ))}
               </div>
             </div>
           </div>
@@ -1483,7 +1526,9 @@ export function VideoEditorPanel({
                 <Volume2 size={17} style={{ color: 'var(--accent)' }} />
                 <div>
                   <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
-                    Extraer sonido del vídeo (WAV sin pérdida)
+                    {activeClip.isAudioOnly
+                      ? 'Convertir / Exportar audio a WAV sin pérdida'
+                      : 'Extraer sonido del vídeo (WAV sin pérdida)'}
                   </h3>
                   <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
                     Saca la pista de audio completa lista para usar en otros vídeos o editores.
@@ -1546,7 +1591,7 @@ export function VideoEditorPanel({
               <Layers size={17} style={{ color: 'var(--accent)' }} />
               <div>
                 <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>
-                  Unir vídeos con Drag & Drop y transiciones
+                  Unir vídeos o audios con Drag & Drop y transiciones
                 </h3>
                 <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
                   {mergeClips.length} clip(s) · Duración estimada: {formatTime(totalMergeDuration)}
@@ -1560,12 +1605,12 @@ export function VideoEditorPanel({
                 className="btn btn-sm"
                 onClick={() => mergeFileRef.current?.click()}
               >
-                <Upload size={14} /> Añadir vídeos
+                <Upload size={14} /> Añadir vídeos o audios
               </button>
               <input
                 ref={mergeFileRef}
                 type="file"
-                accept="video/*"
+                accept="video/*,audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac"
                 multiple
                 style={{ display: 'none' }}
                 onChange={(e) => {
@@ -1588,7 +1633,7 @@ export function VideoEditorPanel({
               }}
             >
               <div style={{ fontWeight: 700, marginBottom: 4 }}>
-                Añade o arrastra varios vídeos aquí
+                Añade o arrastra varios vídeos o audios (MP3, WAV...) aquí
               </div>
               <div style={{ fontSize: '0.82rem', color: 'var(--ink-secondary)' }}>
                 Luego podrás ordenarlos con Drag & Drop y elegir la transición entre cada clip.

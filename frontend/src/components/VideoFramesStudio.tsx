@@ -39,6 +39,7 @@ interface ActiveVideoSource {
   filename: string;
   sizeBytes?: number;
   isLocalBlob: boolean;
+  isAudioOnly?: boolean;
   durationSec?: number;
   width?: number;
   height?: number;
@@ -58,6 +59,7 @@ interface BatchVideoItem {
 export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, onToast }: Props) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [studioTool, setStudioTool] = useState<StudioTool>('frames');
   const [dragging, setDragging] = useState(false);
   const [activeVideo, setActiveVideo] = useState<ActiveVideoSource | null>(null);
@@ -72,6 +74,11 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
     file.type.startsWith('video/') ||
     /\.(mp4|mov|webm|mkv|m4v|avi|3gp|ogv)$/i.test(file.name);
 
+  const isAudioFile = (file: File) =>
+    !isVideoFile(file) &&
+    (file.type.startsWith('audio/') ||
+      /\.(mp3|wav|m4a|ogg|aac|flac|opus)$/i.test(file.name));
+
   const clearBatch = () => {
     for (const url of batchUrlsRef.current) {
       try {
@@ -85,9 +92,33 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
   };
 
   const handleFilesSelected = async (incoming: FileList | File[]) => {
-    const videos = Array.from(incoming).filter(isVideoFile);
-    if (videos.length === 0) {
-      onToast('Por favor selecciona, arrastra o pega archivos de vídeo (MP4, MOV, WebM...).');
+    const allFiles = Array.from(incoming);
+    const videos = allFiles.filter(isVideoFile);
+    const audios = allFiles.filter(isAudioFile);
+
+    if (videos.length === 0 && audios.length === 0) {
+      onToast(
+        'Por favor selecciona o arrastra archivos de vídeo (MP4, MOV, WebM...) o audio (MP3, WAV, M4A...).'
+      );
+      return;
+    }
+
+    if (videos.length === 0 && audios.length >= 1) {
+      const file = audios[0];
+      clearBatch();
+      setStudioTool('edit');
+      setActiveVideo((prev) => {
+        if (prev?.isLocalBlob) URL.revokeObjectURL(prev.url);
+        return {
+          id: `local_audio_${Date.now()}`,
+          url: URL.createObjectURL(file),
+          filename: file.name,
+          sizeBytes: file.size,
+          isLocalBlob: true,
+          isAudioOnly: true,
+        };
+      });
+      onToast(`Audio "${file.name}" cargado en Edición de vídeo y audio.`);
       return;
     }
 
@@ -101,6 +132,7 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
           filename: file.name,
           sizeBytes: file.size,
           isLocalBlob: true,
+          isAudioOnly: false,
         };
       });
       return;
@@ -174,7 +206,7 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const loadRemoteVideoUrl = (url: string, filename: string) => {
+  const loadRemoteVideoUrl = (url: string, filename: string, isAudioOnly = false) => {
     setActiveVideo((prev) => {
       if (prev?.isLocalBlob) URL.revokeObjectURL(prev.url);
       return {
@@ -183,9 +215,11 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
         filename,
         sizeBytes: 0,
         isLocalBlob: false,
+        isAudioOnly,
       };
     });
-    onToast(`Vídeo "${filename}" abierto en el editor.`);
+    if (isAudioOnly) setStudioTool('edit');
+    onToast(`${isAudioOnly ? 'Audio' : 'Vídeo'} "${filename}" abierto en el editor.`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -276,10 +310,11 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
         url: activeVideo.url,
         filename: activeVideo.filename,
         durationSec: activeVideo.durationSec || 1,
-        width: activeVideo.width || 1280,
-        height: activeVideo.height || 720,
+        width: activeVideo.isAudioOnly ? 0 : activeVideo.width || 1280,
+        height: activeVideo.isAudioOnly ? 0 : activeVideo.height || 720,
         sizeBytes: activeVideo.sizeBytes,
         isLocalBlob: activeVideo.isLocalBlob,
+        isAudioOnly: activeVideo.isAudioOnly,
       }
     : null;
 
@@ -287,10 +322,10 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
     <section>
       <header className="page-header">
         <div>
-          <h1 className="page-title">Estudio de Vídeo y Frames</h1>
+          <h1 className="page-title">Estudio de Vídeo, Audio y Frames</h1>
           <p className="page-subtitle">
-            Extrae el <strong>1.º y último frame</strong>, divide un vídeo en dos, saca el sonido
-            en WAV, cambia o mezcla pistas de audio, o une varios vídeos con Drag & Drop y
+            Extrae el <strong>1.º y último frame</strong>, edita <strong>vídeos y audios (MP3, WAV, M4A)</strong>,
+            graba voz en off, separa voces/instrumentos/ruido, divide en dos o une varios clips con
             transiciones.
           </p>
         </div>
@@ -317,12 +352,12 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
           )}
           {(activeVideo || batchItems.length > 0) && (
             <button className="btn" onClick={() => inputRef.current?.click()}>
-              <Upload size={15} /> Subir otro vídeo
+              <Upload size={15} /> Subir vídeo o audio
             </button>
           )}
           {activeVideo && (
             <button className="btn btn-ghost" onClick={clearActive}>
-              <X size={15} /> Cerrar vídeo
+              <X size={15} /> Cerrar
             </button>
           )}
         </div>
@@ -341,14 +376,14 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
           className={`subtab ${studioTool === 'edit' ? 'active' : ''}`}
           onClick={() => setStudioTool('edit')}
         >
-          <Scissors size={15} /> <Music size={14} /> Edición de vídeo
+          <Scissors size={15} /> <Music size={14} /> Edición de vídeo y audio
         </button>
       </div>
 
       <input
         ref={inputRef}
         type="file"
-        accept="video/*"
+        accept="video/*,audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac"
         multiple
         style={{ display: 'none' }}
         onChange={(e) => {
@@ -383,10 +418,10 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
             <div className="empty-studio-icon" style={{ marginBottom: 10 }}>
               <Clapperboard size={24} />
             </div>
-            <div className="dropzone-title">Elige, arrastra o pega uno o varios vídeos</div>
+            <div className="dropzone-title">Elige, arrastra o pega vídeos o audios</div>
             <p style={{ margin: 0, color: 'var(--ink-secondary)', fontSize: '0.88rem' }}>
-              MP4, MOV, WebM, MKV · Saca frames, divide en 2, extrae o cambia el audio o únelos
-              con transiciones
+              MP4, MOV, WebM, MKV, MP3, WAV, M4A, OGG · Saca frames, divide en 2, graba voz en off,
+              separa voces/instrumentos/ruido o une clips
             </p>
           </div>
 
@@ -452,7 +487,11 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-              <Film size={18} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              {activeVideo.isAudioOnly ? (
+                <Music size={18} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              ) : (
+                <Film size={18} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              )}
               <div style={{ minWidth: 0 }}>
                 <div
                   style={{
@@ -467,6 +506,7 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
                 </div>
                 {activeVideo.sizeBytes ? (
                   <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+                    {activeVideo.isAudioOnly ? 'Audio · ' : ''}
                     {formatBytes(activeVideo.sizeBytes)}
                     {activeVideo.durationSec ? ` · ${formatTime(activeVideo.durationSec)}` : ''}
                   </div>
@@ -475,38 +515,80 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
             </div>
           </div>
 
-          <div
-            style={{
-              background: 'var(--bg-darkroom)',
-              borderRadius: 'var(--radius-md)',
-              overflow: 'hidden',
-              display: 'grid',
-              placeItems: 'center',
-            }}
-          >
-            <video
-              key={activeVideo.id}
-              ref={videoRef}
-              src={activeVideo.url}
-              crossOrigin="anonymous"
-              controls
-              playsInline
-              onLoadedMetadata={(e) => {
-                const el = e.currentTarget;
-                const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 1;
-                const vw = el.videoWidth || 1280;
-                const vh = el.videoHeight || 720;
-                setActiveVideo((prev) =>
-                  prev && prev.id === activeVideo.id
-                    ? { ...prev, durationSec: dur, width: vw, height: vh }
-                    : prev
-                );
+          {activeVideo.isAudioOnly ? (
+            <div
+              style={{
+                background: 'var(--bg-darkroom)',
+                borderRadius: 'var(--radius-md)',
+                padding: '18px 20px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
               }}
-              style={{ width: '100%', maxHeight: 420 }}
-            />
-          </div>
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  color: 'var(--ink-inverse)',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                }}
+              >
+                <Music size={16} /> Pista de audio activa — lista para dividir, mezclar, grabar
+                voiceover o separar voces
+              </div>
+              <audio
+                key={activeVideo.id}
+                ref={audioRef}
+                src={activeVideo.url}
+                crossOrigin="anonymous"
+                controls
+                onLoadedMetadata={(e) => {
+                  const el = e.currentTarget;
+                  const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 1;
+                  setActiveVideo((prev) =>
+                    prev && prev.id === activeVideo.id ? { ...prev, durationSec: dur } : prev
+                  );
+                }}
+                style={{ width: '100%' }}
+              />
+            </div>
+          ) : (
+            <div
+              style={{
+                background: 'var(--bg-darkroom)',
+                borderRadius: 'var(--radius-md)',
+                overflow: 'hidden',
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <video
+                key={activeVideo.id}
+                ref={videoRef}
+                src={activeVideo.url}
+                crossOrigin="anonymous"
+                controls
+                playsInline
+                onLoadedMetadata={(e) => {
+                  const el = e.currentTarget;
+                  const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 1;
+                  const vw = el.videoWidth || 1280;
+                  const vh = el.videoHeight || 720;
+                  setActiveVideo((prev) =>
+                    prev && prev.id === activeVideo.id
+                      ? { ...prev, durationSec: dur, width: vw, height: vh }
+                      : prev
+                  );
+                }}
+                style={{ width: '100%', maxHeight: 420 }}
+              />
+            </div>
+          )}
 
-          {studioTool === 'frames' ? (
+          {studioTool === 'frames' && !activeVideo.isAudioOnly ? (
             <VideoFrameExtractor
               videoUrl={activeVideo.url}
               filename={activeVideo.filename}
@@ -519,7 +601,7 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
             <VideoEditorPanel
               mode="edit"
               activeClip={activeEditorClip}
-              videoElementRef={videoRef}
+              videoElementRef={activeVideo.isAudioOnly ? audioRef : videoRef}
               libraryVideos={libraryVideos}
               onLoadVideoUrl={loadRemoteVideoUrl}
               onToast={onToast}
@@ -729,7 +811,7 @@ export function VideoFramesStudio({ media, onSearchFrame, onAddFrameToPeople, on
                             selectLibraryVideo(item, 'edit');
                           }}
                         >
-                          Edición de vídeo
+                          Edición de vídeo y audio
                         </button>
                       </div>
                     </div>

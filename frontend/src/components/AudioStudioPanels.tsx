@@ -45,7 +45,7 @@ interface VoiceoverTake {
 
 interface VoiceoverRecorderCardProps {
   activeClip: EditorClip | null;
-  videoElementRef?: React.RefObject<HTMLVideoElement | null>;
+  videoElementRef?: React.RefObject<HTMLMediaElement | null>;
   onAddTrackToVideo: (track: AudioTrackItem) => void;
   onUpdateTrackStart?: (trackId: string, startAtSec: number) => void;
   onToast: (msg: string) => void;
@@ -627,7 +627,7 @@ export function VoiceoverRecorderCard({
 
 interface AudioSeparatorCardProps {
   activeClip: EditorClip | null;
-  videoElementRef?: React.RefObject<HTMLVideoElement | null>;
+  videoElementRef?: React.RefObject<HTMLMediaElement | null>;
   onApplyMixToVideo: (mix: {
     url: string;
     filename: string;

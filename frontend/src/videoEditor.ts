@@ -17,6 +17,7 @@ export interface EditorClip {
   height: number;
   sizeBytes?: number;
   isLocalBlob?: boolean;
+  isAudioOnly?: boolean;
 }
 
 export interface MutedRange {
@@ -516,14 +517,15 @@ export interface RenderVideoOptions {
  */
 export async function renderEditedVideo(
   opts: RenderVideoOptions
-): Promise<{ blob: Blob; filename: string; mimeType: string }> {
+): Promise<{ blob: Blob; filename: string; mimeType: string; isAudioOnly?: boolean }> {
   const { segments, transition, transitionSec, audioConfig, outputBasename, onProgress, signal } =
     opts;
   if (segments.length === 0) {
-    throw new Error('No hay ningún vídeo para exportar.');
+    throw new Error('No hay ningún vídeo o audio para exportar.');
   }
 
-  onProgress?.(0.04, 'Preparando pista de audio y clips...');
+  const allAudioOnly = segments.every((s) => Boolean(s.clip.isAudioOnly));
+  onProgress?.(0.06, allAudioOnly ? 'Mezclando pistas de audio...' : 'Preparando pista de audio y clips...');
 
   const { scheduled, totalDuration, effectiveTransitionSec } = buildSchedule(
     segments,
@@ -531,16 +533,40 @@ export async function renderEditedVideo(
     transitionSec
   );
 
+  // Pre-mix timeline audio offline
+  const mixedAudioBuffer = await buildMixedTimelineAudio(scheduled, totalDuration, audioConfig);
+  if (signal?.aborted) throw new Error('Exportación cancelada');
+
+  // Pure audio-only fast path: export crisp lossless WAV instantly without video canvas encoding!
+  if (allAudioOnly) {
+    onProgress?.(0.85, 'Codificando archivo WAV...');
+    let finalBuffer = mixedAudioBuffer;
+    if (!finalBuffer) {
+      const sampleRate = 44100;
+      const offline = new OfflineAudioContext(
+        2,
+        Math.max(1, Math.ceil(totalDuration * sampleRate)),
+        sampleRate
+      );
+      finalBuffer = await offline.startRendering();
+    }
+    const wavBlob = audioBufferToWavBlob(finalBuffer);
+    const stem = stripExt(outputBasename);
+    onProgress?.(1, '¡Audio listo!');
+    return {
+      blob: wavBlob,
+      filename: `${stem}.wav`,
+      mimeType: 'audio/wav',
+      isAudioOnly: true,
+    };
+  }
+
   // Determine clean output resolution (cap at 1280px max dimension for smooth browser encoding)
   const firstClip = scheduled[0].clip;
   const maxDim = 1280;
   const scale = Math.min(1, maxDim / Math.max(1, firstClip.width, firstClip.height));
   const outW = Math.max(2, Math.round((firstClip.width * scale) / 2) * 2);
   const outH = Math.max(2, Math.round((firstClip.height * scale) / 2) * 2);
-
-  // Pre-mix timeline audio offline
-  const mixedAudioBuffer = await buildMixedTimelineAudio(scheduled, totalDuration, audioConfig);
-  if (signal?.aborted) throw new Error('Exportación cancelada');
 
   onProgress?.(0.12, 'Cargando vídeos en el lienzo de renderizado...');
 

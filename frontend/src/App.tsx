@@ -597,7 +597,7 @@ export function App() {
                       className={`subtab ${viewerTool === 'split_audio' ? 'active' : ''}`}
                       onClick={() => setViewerTool('split_audio')}
                     >
-                      <Scissors size={14} /> <Music size={13} /> Edición de vídeo
+                      <Scissors size={14} /> <Music size={13} /> Edición de vídeo y audio
                     </button>
                   </div>
 
